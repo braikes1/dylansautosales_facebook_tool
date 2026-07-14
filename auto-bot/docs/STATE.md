@@ -20,6 +20,10 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `website/account.html` — post-sign-in account view (hard auth redirect to `login.html` if no token).
   "Chrome Extension" card (`#extensionCard`) is visible only for `tier === 'standard'` and now links to the
   published Chrome Web Store listing (`#extensionBtn`, opens in a new tab). Previously a `href="#"` placeholder.
+  Fixed in commit `e936664`; that commit sat unpushed for a while so the live site kept serving the old
+  `href="#"` version even though local code was correct — pushed to `origin/main` on 2026-07-13. If a future
+  "the code is right but it's not working live" report comes up, check `git log origin/main -1` vs local HEAD
+  before assuming a code bug — `postbot-website` (Render static site) only redeploys off pushed commits.
 - `website/success.html` — post-checkout landing page. Has its own `#extensionBtn` with the same unwired
   `href="#"` placeholder, but the button is **not** gated by auth state at all (renders regardless of token
   presence) — fixing it the same way would either leave it visible to signed-out visitors or require adding
