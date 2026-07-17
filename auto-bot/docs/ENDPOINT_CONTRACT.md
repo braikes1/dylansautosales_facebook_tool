@@ -1,0 +1,479 @@
+# AutoBot API — Endpoint Contract for a Mobile Client
+
+Read-only audit as of 2026-07-16, against `api/main.py` on `main` (fb8c14c). Scope: the four
+capabilities a mobile client needs — **login**, **scrape a dealer URL for its photo gallery**,
+**scrub selected images**, **read subscription tier**. No code in this repo was changed to produce
+this document.
+
+Base URL (production): `https://dylansautosales-facebook-tool.onrender.com`
+
+All request/response bodies are JSON (`Content-Type: application/json`) except where noted.
+FastAPI's default behavior applies except where the code overrides it:
+- A malformed body that fails Pydantic validation returns **422** with
+  `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}` — this is FastAPI's built-in
+  behavior, not something `main.py` defines explicitly, but every `POST` endpoint below is
+  subject to it since they all declare a Pydantic body model.
+- An unhandled exception (e.g. a missing required env var read via `os.environ[...]`, not
+  `os.environ.get(...)`) returns a bare **500** with no JSON body — no custom exception handler
+  is registered anywhere in `main.py`.
+
+---
+
+## Auth header format
+
+Every protected endpoint uses the same convention, checked via `_require_jwt()`
+(`api/main.py:575-583`) or, for `/auth/verify`, equivalent inline logic (`api/main.py:553-560`):
+
+```
+Authorization: Bearer <jwt>
+```
+
+The JWT is HS256-signed with `JWT_SECRET`, payload `{"email": ..., "tier": ...}`
+(`_issue_jwt`, `api/main.py:493-495`). Missing header, missing `Bearer ` prefix, bad signature,
+or expiry all collapse to the same **401** shape:
+
+```json
+{"detail": "Missing or malformed Authorization header."}
+```
+or
+```json
+{"detail": "Invalid or expired token."}
+```
+
+Note: the `tier` embedded in the JWT is a **snapshot from login time**. Endpoints that gate on
+tier (only `/fb/scrub_image`) deliberately re-read the live value from Supabase rather than
+trusting the token's `tier` claim — see that endpoint's section below.
+
+---
+
+## 1. `POST /auth/login`
+
+```python
+@app.post("/auth/login")
+def auth_login(body: AuthBody):
+    """
+    Authenticate an existing user.
+    - Looks up user by email in Supabase
+    - Verifies password with bcrypt
+    - Returns a signed JWT on success, 401 on failure
+    """
+    result = supabase.table("users").select("email, password_hash, tier").eq("email", body.email).execute()
+    if not result.data:
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+
+    user = result.data[0]
+    if not bcrypt.checkpw(body.password.encode("utf-8"), user["password_hash"].encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+
+    token = _issue_jwt(user["email"], user["tier"])
+    return {"token": token}
+```
+(`api/main.py:526-543`)
+
+- **Auth header**: none required (this endpoint issues the token).
+- **Request body** (`AuthBody`, `api/main.py:488-490`):
+  ```json
+  {"email": "string", "password": "string"}
+  ```
+  Both fields are plain `str` — no `EmailStr` format validation, no password length/complexity
+  check server-side.
+- **Success (200)**:
+  ```json
+  {"token": "eyJhbGciOi..."}
+  ```
+  Decoded payload: `{"email": "<user's email>", "tier": "free" | "standard"}`.
+- **Errors**:
+  | Status | Body | Cause |
+  |---|---|---|
+  | 401 | `{"detail": "Invalid email or password."}` | email not found, or password mismatch (same message for both — no user-enumeration leak) |
+  | 422 | FastAPI validation shape | `email`/`password` missing or wrong type |
+
+### `POST /auth/register` (adjacent — not asked for, but needed to obtain the first account)
+
+```python
+@app.post("/auth/register")
+def auth_register(body: AuthBody):
+    existing = supabase.table("users").select("email").eq("email", body.email).execute()
+    if existing.data:
+        raise HTTPException(status_code=400, detail="An account with that email already exists.")
+
+    password_hash = bcrypt.hashpw(body.password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+    supabase.table("users").insert({
+        "email": body.email,
+        "password_hash": password_hash,
+        "tier": "free",
+    }).execute()
+
+    token = _issue_jwt(body.email, "free")
+    return {"token": token}
+```
+(`api/main.py:498-523`)
+
+- Same request shape as login. Success (200): `{"token": "..."}`, tier always `"free"` at creation.
+- Error: **400** `{"detail": "An account with that email already exists."}` if the email is taken.
+
+---
+
+## 2. Read subscription tier — `GET /auth/verify`
+
+```python
+@app.get("/auth/verify")
+def auth_verify(authorization: Optional[str] = Header(default=None)):
+    """
+    Verify a JWT from the Authorization: Bearer <token> header.
+    - Returns { email, tier } if valid
+    - Returns 401 if missing, invalid, or expired
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or malformed Authorization header.")
+
+    token = authorization.split(" ", 1)[1]
+    try:
+        payload = pyjwt.decode(token, _JWT_SECRET, algorithms=["HS256"])
+    except pyjwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid or expired token.")
+
+    email = payload.get("email")
+    result = supabase.table("users").select("email, tier").eq("email", email).execute()
+    if not result.data:
+        raise HTTPException(status_code=401, detail="User not found.")
+
+    user = result.data[0]
+    return {"email": user["email"], "tier": user["tier"]}
+```
+(`api/main.py:546-568`)
+
+- **Auth header**: `Authorization: Bearer <jwt>`, required.
+- **Request body**: none (GET).
+- **Success (200)**:
+  ```json
+  {"email": "user@example.com", "tier": "free"}
+  ```
+  or `"tier": "standard"`. This is a **live** Supabase read, not the JWT's embedded claim — confirmed
+  by `api/test_auth.py::TestVerify::test_verify_valid_token_returns_live_tier_from_db`, which asserts
+  a token baked with `tier=free` still returns `tier=standard` when the DB row has been upgraded.
+- **Errors**:
+  | Status | Body | Cause |
+  |---|---|---|
+  | 401 | `{"detail": "Missing or malformed Authorization header."}` | no header / no `Bearer ` prefix |
+  | 401 | `{"detail": "Invalid or expired token."}` | bad signature, wrong secret, expired |
+  | 401 | `{"detail": "User not found."}` | JWT valid but the email no longer exists in Supabase (deleted account) |
+
+---
+
+## 3. Scrape a dealer URL for its photo gallery — `POST /fb/scrape_url`
+
+```python
+@app.post("/fb/scrape_url")
+def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(default=None)):
+    """
+    Scrape a single vehicle detail page URL via FireCrawl and return the same
+    result-dict shape as /fb/extract_html so the extension needs zero changes.
+    """
+    _require_jwt(authorization)
+    fc_api_key = os.environ["FIRECRAWL_API_KEY"]
+
+    fc_resp = requests.post(
+        "https://api.firecrawl.dev/v1/scrape",
+        headers={"Authorization": f"Bearer {fc_api_key}", "Content-Type": "application/json"},
+        json={"url": body.url, "formats": ["markdown", "extract"], "extract": {"schema": _FC_SCHEMA}},
+        timeout=60,
+    )
+
+    if not fc_resp.ok:
+        raise HTTPException(status_code=502, detail=f"FireCrawl error {fc_resp.status_code}: {fc_resp.text[:400]}")
+
+    fc_data = fc_resp.json()
+    try:
+        extract = fc_data["data"]["extract"]
+        vehicles = extract["vehicles"]
+    except (KeyError, TypeError) as e:
+        raise HTTPException(status_code=502, detail=f"FireCrawl extract missing: {e}")
+
+    if not vehicles:
+        raise HTTPException(status_code=404, detail="FireCrawl returned no vehicles for this URL.")
+
+    vehicle = None
+    if body.vin:
+        for v in vehicles:
+            if str(v.get("vin", "")).strip().upper() == body.vin.strip().upper():
+                vehicle = v
+                break
+    if vehicle is None:
+        vehicle = vehicles[0]
+
+    result: dict = {}
+    for fc_key, out_key in _FC_KEY_MAP.items():
+        val = vehicle.get(fc_key) or ""
+        result[out_key] = str(val).strip() if val else ""
+
+    if not result["Fuel Type"]:
+        result["Fuel Type"] = "Gasoline"
+    if result.get("Model"):
+        result["Model"] = _strip_body_type_suffix(result["Model"])
+
+    raw_images = vehicle.get("images") or []
+    result["images"] = [u for u in raw_images if isinstance(u, str) and u.startswith("http")]
+
+    return result
+```
+(`api/main.py:222-361`, `_FC_KEY_MAP` at `240-253`, `_FC_SCHEMA` at `255-282`)
+
+- **Auth header**: `Authorization: Bearer <jwt>`, required (any tier — no tier gate on this route).
+- **Request body** (`ScrapeUrlPayload`, `api/main.py:222-224`):
+  ```json
+  {"url": "https://dealer.example.com/inventory/2023-honda-civic-vin123", "vin": "1HGCM82633A004352 (optional)"}
+  ```
+  `url` **must be a single vehicle detail page**, not a listing/inventory page — see GAPS below.
+- **Success (200)** — Title-Case field dict, identical shape to `/fb/extract_html`:
+  ```json
+  {
+    "Mileage": "54,233 miles",
+    "VIN": "1HGCM82633A004352",
+    "Year": "2023",
+    "Make": "Honda",
+    "Model": "Civic",
+    "Price": "$24,175",
+    "Interior Color": "Black",
+    "Exterior Color": "Sonic Grey Pearl",
+    "Body Type": "Sedan",
+    "Description": "...",
+    "Condition": "Used",
+    "Fuel Type": "Gasoline",
+    "images": ["https://.../1.jpg", "https://.../2.jpg"]
+  }
+  ```
+  `images` is the field relevant to "photo gallery" — a flat array of `http(s)` string URLs, sourced
+  directly from FireCrawl's structured `extract.vehicles[].images`, filtered only to strings that
+  start with `http` (`api/main.py:353`). No count cap, no dedup, no curation step (unlike
+  `/fb/extract_html`'s GPT vision image-picking pass, see below).
+- **Errors**:
+  | Status | Body | Cause |
+  |---|---|---|
+  | 401 | standard JWT error shapes | missing/invalid token |
+  | 502 | `{"detail": "FireCrawl error <code>: <first 400 chars of FireCrawl's response>"}` | FireCrawl HTTP call itself failed |
+  | 502 | `{"detail": "FireCrawl extract missing: <KeyError text>"}` | FireCrawl responded 200 but `data.extract.vehicles` wasn't in the expected shape |
+  | 404 | `{"detail": "FireCrawl returned no vehicles for this URL."}` | FireCrawl found no vehicle schema match on the page |
+  | 500 | no JSON body (bare) | `FIRECRAWL_API_KEY` env var unset — `os.environ["FIRECRAWL_API_KEY"]` raises `KeyError`, uncaught |
+  | 422 | FastAPI validation shape | `url` missing |
+
+### `POST /fb/extract_html` (fallback path — relevant to the gallery capability, see GAPS)
+
+```python
+@app.post("/fb/extract_html")
+def extract_html(body: HtmlPayload, authorization: Optional[str] = Header(default=None)):
+    _require_jwt(authorization)
+    soup = BeautifulSoup(body.html, "html.parser")
+    text = soup.get_text(separator="\n")[:20000]
+    # ... LLM field extraction (gpt-4o-mini), wrapped in try/except that
+    # writes the error into result["Description"] instead of raising ...
+    # ... LLM image selection (gpt-4o-mini) over body.images candidates,
+    # wrapped in try/except that falls back to empty list ...
+    result["images"] = images_out
+    return result
+```
+(`api/main.py:122-219`; body model `HtmlPayload`/`ImageCandidate` at `68-78`)
+
+- **Auth header**: `Authorization: Bearer <jwt>`, required.
+- **Request body**:
+  ```json
+  {
+    "url": "https://dealer.example.com/inventory/...",
+    "html": "<full page outerHTML as a string>",
+    "images": [{"src": "https://...", "alt": "optional", "width": 800, "height": 600}]
+  }
+  ```
+  Critically: this endpoint does **not fetch the URL itself**. `html` and `images` must already be
+  extracted by the caller (in the extension, via a content script injected into the live dealer tab —
+  `chrome.scripting.executeScript`, see `extension/service_worker.js:170-200`). `url` is accepted in
+  the body but is **not read anywhere in the handler** — it's unused.
+- **Success (200)**: same Title-Case field shape as `/fb/scrape_url`, but only the ten `FIELDS`
+  keys (`Mileage, VIN, Year, Make, Model, Price, Interior Color, Exterior Color, Body Type,
+  Description`) plus `images` — no `Condition` or `Fuel Type` keys (those are FireCrawl-only).
+  `images` here is GPT-4o-mini-curated (asked to exclude logos/icons/badges) with a fallback to the
+  8 largest-by-area raw candidates if the LLM call fails or returns nothing (`api/main.py:207-215`).
+- **Errors**: only the standard 401 JWT shapes and 422 validation — every LLM failure path is
+  swallowed internally and still returns 200 (see code comments above). There is no scenario in the
+  code as written where this endpoint returns a 4xx/5xx other than auth/validation failures.
+
+---
+
+## 4. Scrub selected images — `POST /fb/scrub_image`
+
+```python
+@app.post("/fb/scrub_image")
+def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(default=None)):
+    """
+    Standard-tier only. Detects dealer watermarks/branding on a vehicle photo
+    (gpt-4o vision, high detail) and, if present, returns a cleaned version
+    (gpt-image-1.5 edit on the ACTUAL image bytes, so the car is preserved).
+
+    Returns { scrubbed_url, scrubbed }. `scrubbed_url` is a data: URL because
+    gpt-image models return base64, not a hosted URL. Falls back to the original
+    URL on ANY error so the listing flow never breaks.
+    """
+    payload = _require_jwt(authorization)
+
+    email = payload.get("email")
+    row = supabase.table("users").select("tier").eq("email", email).execute()
+    tier = row.data[0]["tier"] if row.data else "free"
+    if tier != "standard":
+        raise HTTPException(status_code=403, detail="Scrub requires a Standard subscription.")
+
+    import base64, io
+    url = body.image_url
+    try:
+        r = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
+        img_bytes = r.content
+        mime = r.headers.get("Content-Type", "image/jpeg").split(";")[0].strip()
+        img_b64 = base64.b64encode(img_bytes).decode()
+
+        vision_resp = client.chat.completions.create(
+            model="gpt-4o",
+            messages=[{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{img_b64}", "detail": "high"}},
+                {"type": "text", "text": ("Does this vehicle photo contain any dealer watermarks, "
+                                          "logos, overlay text, dealership name, phone numbers, or "
+                                          "branding? Answer ONLY with YES or NO.")},
+            ]}],
+            max_tokens=5,
+        )
+        answer = (vision_resp.choices[0].message.content or "").strip().upper()
+
+        if "YES" not in answer:
+            return {"scrubbed_url": url, "scrubbed": False}
+
+        ext = (mime.split("/")[-1] or "jpeg").replace("jpg", "jpeg")
+        img_file = io.BytesIO(img_bytes)
+        img_file.name = f"photo.{ext}"
+
+        edit_kwargs = dict(model=_SCRUB_EDIT_MODEL, image=img_file, prompt=_SCRUB_PROMPT, quality="medium")
+        try:
+            edit_resp = client.images.edit(input_fidelity="high", **edit_kwargs)
+        except Exception as fidelity_err:
+            img_file.seek(0)
+            edit_resp = client.images.edit(**edit_kwargs)
+
+        d0 = edit_resp.data[0]
+        b64 = getattr(d0, "b64_json", None)
+        scrubbed_url = f"data:image/png;base64,{b64}" if b64 else getattr(d0, "url", url)
+        return {"scrubbed_url": scrubbed_url, "scrubbed": bool(b64) or scrubbed_url != url}
+
+    except Exception as e:
+        return {"scrubbed_url": url, "scrubbed": False}
+```
+(`api/main.py:368-481`; model constant `_SCRUB_EDIT_MODEL = "gpt-image-1.5"` at `377`)
+
+- **Auth header**: `Authorization: Bearer <jwt>`, required, **and** tier must be `"standard"`
+  (re-read live from Supabase by email on every call — not from the JWT's `tier` claim, so a
+  mid-session downgrade takes effect immediately).
+- **Request body** (`ScrubPayload`, `api/main.py:368-369`):
+  ```json
+  {"image_url": "https://dealer.example.com/photos/1.jpg"}
+  ```
+  **Exactly one image per call.** No array/batch field exists on this model.
+- **Success (200)** — always 200 once past the tier gate; there is no error status for a failed scrub:
+  ```json
+  {"scrubbed_url": "data:image/png;base64,iVBORw0KG...", "scrubbed": true}
+  ```
+  or, when no watermark is detected **or any internal step throws**:
+  ```json
+  {"scrubbed_url": "https://dealer.example.com/photos/1.jpg", "scrubbed": false}
+  ```
+  **These two "nothing changed" cases are indistinguishable from the response alone** — "no
+  watermark found" and "image fetch/vision/edit call failed" both produce
+  `{"scrubbed_url": <original url unchanged>, "scrubbed": false}` with status 200. The only
+  observability is a server-side `print(f"[scrub] error: {e}")` log line (`api/main.py:479`), not
+  exposed to the caller.
+- **Output image format**: when scrubbing actually occurs, `scrubbed_url` is a **base64 data URI**
+  (`data:image/png;base64,...`), not a hosted URL — because `client.images.edit()` (gpt-image-1.5)
+  returns base64 image bytes, not a URL. There is no re-upload/CDN step; the raw base64 PNG is
+  returned inline in the JSON response. A mobile client must decode this data URI to display or
+  persist the image — it cannot just drop the URL into an `<img src>`/native image loader that
+  expects a fetchable network URL for the *scrubbed* case, though it can for the unscrubbed
+  passthrough case.
+- **Errors**:
+  | Status | Body | Cause |
+  |---|---|---|
+  | 401 | standard JWT error shapes | missing/invalid token |
+  | 403 | `{"detail": "Scrub requires a Standard subscription."}` | live tier from Supabase isn't `"standard"` (includes `"free"` and any row lookup miss, which defaults to `"free"`) |
+  | 422 | FastAPI validation shape | `image_url` missing |
+
+---
+
+# GAPS
+
+### 1. Login — endpoint exists, serves the mobile need as-is.
+`POST /auth/login` (`api/main.py:526-543`) takes `{email, password}` and returns `{token}`. No
+extension-specific state, no cookies, no session store — a pure stateless JWT exchange. A mobile
+client can call it exactly as documented above with zero changes. `POST /auth/register` is
+available the same way for account creation.
+
+### 2. Scrape a dealer URL for its photo gallery — partially exists; depends entirely on what "a dealer URL" means.
+
+- If the mobile client already has a **single vehicle detail page URL** (e.g. a specific listing the
+  user picked), `POST /fb/scrape_url` (`api/main.py:285-361`) works today, unmodified, and returns
+  the full photo gallery as a plain array of `http(s)` strings in `result["images"]`
+  (`api/main.py:352-353`). This is the clean path for mobile.
+- If the mobile client instead has an **inventory/listing page URL** with many vehicle cards and
+  needs to first identify *which* vehicle/card to scrape — that card-detection step
+  (`findRepeatingCards`, keyword-scoring fallback, VIN-anchored link/image lookup — all in
+  `extension/panel.js:419-` per `CLAUDE.md`) is **pure client-side DOM code**, executed today via
+  `chrome.scripting.executeScript` injected into a live Chrome tab rendering the dealer's page. There
+  is no server endpoint that takes a listing-page URL and returns a list of cards/vehicles+galleries.
+  Building that for mobile means either (a) standing up a server-side headless-browser/HTML-fetch
+  equivalent of `findRepeatingCards` — real work, not a config tweak, since the current logic depends
+  on live DOM traversal (sibling grouping by tag+class, ancestor-walk from VIN text nodes) that
+  assumes a rendered document, not raw HTML from a bare fetch — or (b) making the mobile client shell
+  out to something that renders the page first (FireCrawl already renders JS for `/fb/scrape_url`, so
+  this is plausible, but nobody has schema'd a "return N vehicles per listing page" contract; the
+  current `_FC_SCHEMA` at `api/main.py:255-282` already models `vehicles` as an array — it may just be
+  unexercised for listing pages).
+- **Verdict: build something.** `/fb/scrape_url` covers the single-detail-page case; the
+  multi-card listing-page case has no backend equivalent today.
+
+### 3. Scrub selected images — endpoint exists and is NOT extension-coupled, but is single-image only (no batch).
+
+- `POST /fb/scrub_image` (`api/main.py:388-481`) takes one arbitrary `image_url` string per call —
+  it does not read from `latestListing` or any other extension in-memory state the way the
+  Facebook-fill flow does (per `CLAUDE.md`'s description of `sendToFacebookFromDetail`). Any
+  fetchable `http(s)` image URL works, regardless of origin. **This part is not coupled to the
+  extension's flow** and a mobile client can call it directly.
+- However, **it does not accept an array of image URLs** — `ScrubPayload` (`api/main.py:368-369`)
+  is `{"image_url": str}`, singular. The extension itself works around this by fanning out one
+  `fetch()` call per photo from the client (`extension/panel.js:365-368`), and there's a standing
+  TODO in that exact code (`extension/panel.js:356-359`) flagging that this fan-out has no usage
+  cap and is billed per image (gpt-4o vision call + gpt-image-1.5 edit call, per photo) — the
+  comment explicitly says not to build metering there yet. A mobile client inherits the same
+  constraint: N images means N sequential authenticated HTTP round trips, each independently
+  tier-gated and independently billed, with no batch/bulk variant to reduce that.
+- **Output format** (see endpoint doc above): a scrubbed photo comes back as an inline
+  **base64 PNG data URI** (`data:image/png;base64,...`), not a re-hosted URL — there is no CDN
+  upload step. An unscrubbed (no watermark detected, or internal failure) photo comes back as the
+  **original URL unchanged**, and those two "unscrubbed" cases (clean photo vs. processing error)
+  are **not distinguishable from the response** — both return `{"scrubbed_url": <original>,
+  "scrubbed": false}` with HTTP 200. A mobile client that wants to surface "scrub failed, retry?"
+  to the user cannot do so from this response alone; it would only ever see either a data URI or
+  a silently-unchanged URL.
+- **Verdict: serves the need as-is for one image at a time; a true batch/bulk scrub endpoint
+  would need to be built if the mobile UX calls for "select 8 photos, scrub all."** Not fixing this
+  here — flagging it per the task's constraints.
+
+### 4. Read subscription tier — endpoint exists, serves the mobile need as-is.
+`GET /auth/verify` (`api/main.py:546-568`) takes the Bearer JWT and returns `{email, tier}` read
+live from Supabase (confirmed by `api/test_auth.py`'s explicit stale-JWT-vs-live-DB test). No
+extension-specific behavior — a mobile client calls it exactly as documented above.
+
+---
+
+## Other observations noted but intentionally left alone (per task constraints)
+
+- `/fb/scrape_url` 500s with no JSON body if `FIRECRAWL_API_KEY` is unset, because it's read via
+  `os.environ["FIRECRAWL_API_KEY"]` (bracket access, raises `KeyError`) rather than `.get()` with a
+  fallback like every other env var in this file. Not touched — flagged only.
+- `AuthBody.email` is a plain `str`, not Pydantic's `EmailStr` — no format validation happens before
+  hitting Supabase. Not touched — flagged only.
+- `/fb/extract_html`'s `HtmlPayload.url` field is accepted but never read in the handler body. Not
+  touched — flagged only.
