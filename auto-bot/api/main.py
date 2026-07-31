@@ -252,6 +252,17 @@ _FC_KEY_MAP = {
     "fuel_type":      "Fuel Type",
 }
 
+_VIN_IN_URL_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b", re.IGNORECASE)
+
+
+def _extract_vin_from_url(url: str) -> Optional[str]:
+    """Pull a 17-char VIN out of a dealer VDP URL slug, if one is present.
+    Not every dealer platform embeds a real VIN in the URL (e.g. Dealer.com
+    uses an opaque hash id instead), so this can legitimately return None."""
+    m = _VIN_IN_URL_RE.search(url)
+    return m.group(0).upper() if m else None
+
+
 _FC_SCHEMA = {
     "type": "object",
     "properties": {
@@ -324,14 +335,29 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
     if not vehicles:
         raise HTTPException(status_code=404, detail="FireCrawl returned no vehicles for this URL.")
 
-    # Pick vehicle: match by VIN if provided, else take first
+    # Pick vehicle: match by VIN — client-supplied if given, else parsed from the
+    # request URL. If no VIN is available from either source, take the first
+    # extracted vehicle (existing behavior — many dealer platforms don't embed a
+    # VIN in the URL at all, so this is not itself an error).
+    target_vin = (body.vin or "").strip().upper() or _extract_vin_from_url(body.url)
+
     vehicle = None
-    if body.vin:
+    if target_vin:
         for v in vehicles:
-            if str(v.get("vin", "")).strip().upper() == body.vin.strip().upper():
+            if str(v.get("vin", "")).strip().upper() == target_vin:
                 vehicle = v
                 break
-    if vehicle is None:
+        if vehicle is None:
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    f"FireCrawl extracted vehicle data from this URL, but none of it matches "
+                    f"VIN {target_vin} (expected from the request). The page likely no longer "
+                    f"shows this vehicle (sold/expired listing) rather than the site blocking "
+                    f"the scrape."
+                ),
+            )
+    else:
         vehicle = vehicles[0]
 
     # Map FireCrawl lowercase keys → Title-Case result dict
