@@ -103,6 +103,24 @@ Known follow-ups:
 - `rawHtml` raises the FireCrawl response to ~860 KB–1.5 MB per VDP (from ~30 KB); no timeouts seen at
   the existing 60 s budget.
 
+## Scrub concurrency capped at 3 in-flight requests (2026-07-31)
+
+`extension/panel.js` (`onScrubToggle`) used an unbounded `Promise.all` firing one
+`POST /fb/scrub_image` per photo with no ceiling — flagged in-code as audit finding P-02
+(billed-per-image usage risk on vehicles with many photos). Replaced with a fixed-size worker
+pool (`runWithConcurrencyLimit`, new `SCRUB_CONCURRENCY_LIMIT = 3` constant): at most 3 scrub
+requests run at once, dispatch order follows the input photo order, and one photo failing no
+longer risks affecting the rest of the batch (each iteration already caught its own errors, so
+this was already true, but the pool preserves it explicitly). `{scrubbed: false}` passthrough,
+the scrub request itself, response handling, and tier gating are all unchanged. See
+`SESSION_LOGS/2026-07-31_0142_scrub-concurrency-cap.md`.
+
+Verified against the exact shipped pooling logic via a Node harness (mocked `/fb/scrub_image`
+calls, real function under test) — peak-3 concurrency and full-batch completion despite a
+mid-batch failure both confirmed. **Not yet verified against a live Chrome side panel + Network
+tab** (no live Standard-tier session available in this environment) — flagged as a follow-up in
+the session log.
+
 ## Supabase
 
 Custom `users` table (NOT Supabase Auth):

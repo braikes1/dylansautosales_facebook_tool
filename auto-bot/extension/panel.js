@@ -5,6 +5,28 @@ const $$ = (s) => Array.from(document.querySelectorAll(s));
 
 const API = 'https://dylansautosales-facebook-tool.onrender.com';
 
+// Max concurrent /fb/scrub_image requests in flight during a batch scrub.
+const SCRUB_CONCURRENCY_LIMIT = 3;
+
+// Runs `worker` over `items` with at most `limit` concurrently in flight.
+// Order of `items` is preserved for dispatch (worker N+1 starts only after
+// a slot frees up); a worker throwing does not stop the remaining queue.
+async function runWithConcurrencyLimit(items, limit, worker) {
+  let nextIndex = 0;
+  async function runNext() {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      try {
+        await worker(items[index], index);
+      } catch (e) {
+        console.warn("[runWithConcurrencyLimit] worker failed", e);
+      }
+    }
+  }
+  const poolSize = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: poolSize }, runNext));
+}
+
 let state = {
   results: [],
   detail: null,
@@ -353,11 +375,7 @@ async function onScrubToggle() {
   status.textContent = `Scrubbing ${items.length} photo${items.length > 1 ? "s" : ""}…`;
 
   let done = 0;
-  // TODO: usage cap — /fb/scrub_image is billed per image (gpt-image-1.5 edit)
-  // and this fans out one request per photo with no ceiling. Add a per-user
-  // soft cap before GA (see projects/marketfill audit finding P-02). Do NOT
-  // build metering here yet — this comment marks the spot.
-  await Promise.all(items.map(async (item) => {
+  await runWithConcurrencyLimit(items, SCRUB_CONCURRENCY_LIMIT, async (item) => {
     const url = item.dataset.originalUrl;
     if (!url) return;
     item.classList.add("scrubbing");
@@ -382,7 +400,7 @@ async function onScrubToggle() {
         ? `Scrubbing photos… ${done}/${items.length}`
         : `✓ ${done} processed`;
     }
-  }));
+  });
 
   toggle.disabled = false;
 }
