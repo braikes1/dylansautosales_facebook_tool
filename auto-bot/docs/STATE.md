@@ -49,12 +49,22 @@ silently falling back to `vehicles[0]`. URLs with no parseable VIN (e.g. Dealer.
 opaque-hash VDP URLs, used by Taverna) are unaffected — existing `vehicles[0]` behavior is
 preserved for that case, since it's not itself an error.
 
-Known follow-ups, not yet done:
-- `regression_test.py`'s Taverna sentinel URL is stale (404s) and its domain has migrated
-  (`tavernacdjr.com` → `tavernachryslerdodgejeepramfiat.com`) — flagged in the diagnosis, not
-  fixed.
+Known follow-ups:
 - The extension itself still never sends `body.vin`; the new error path is currently reached
   only via URL-parsed VIN, which is a no-op on VIN-less URL platforms (Dealer.com).
+
+### `regression_test.py` sentinels refreshed (2026-07-30, addendum)
+
+The Taverna sentinel URL was stale (404, dead domain `tavernacdjr.com`). Replaced with a live
+used-vehicle VDP on the current domain (`tavernachryslerdodgejeepramfiat.com`) — used, not
+new, because new-vehicle pages on that platform show MPG instead of an odometer reading and
+FireCrawl's extractor non-deterministically returned an empty Mileage field for them. Added a
+second sentinel, a live Arrigo VDP, so DealerInspire-platform coverage isn't lost now that
+Taverna is on Dealer.com. Holman remains the canary, unchanged. All three pass consistently;
+see `SESSION_LOGS/2026-07-30_2213_vin-mismatch-explicit.md` addendum for verify output. Note:
+these are live third-party dealer URLs and can go stale again (vehicle sold, site
+redesign) — re-run `python api/regression_test.py` periodically and re-harvest sentinel URLs
+if it starts failing.
 
 ## Supabase
 

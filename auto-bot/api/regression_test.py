@@ -1,6 +1,6 @@
 """
 Phase 4 regression test — calls /fb/scrape_url logic directly (no server).
-Tests both Holman (canary) and Taverna (sentinel).
+Tests Holman (canary), Taverna (Dealer.com sentinel), and Arrigo (DealerInspire sentinel).
 Run: python api/regression_test.py
 """
 import os, sys, json, re, requests
@@ -15,8 +15,21 @@ DEALERS = [
         "expect_make": "Honda",
     },
     {
-        "name":  "Taverna Chrysler (sentinel)",
-        "url":   "https://www.tavernacdjr.com/new-inventory/vehicle-details/2025-Jeep-Wrangler-4xe-NP37834.htm",
+        # tavernacdjr.com migrated DealerInspire -> Dealer.com; domain is now
+        # tavernachryslerdodgejeepramfiat.com. Dealer.com VDP URLs use an opaque
+        # hash id, not a VIN, in the path. Used (not new) listing chosen so the
+        # page has a real odometer reading -- new-vehicle VDPs on this platform
+        # show MPG instead of mileage, which FireCrawl's extractor sometimes
+        # returns as an empty string rather than "N/A", flaking the checklist.
+        "name":  "Taverna Chrysler (sentinel, Dealer.com)",
+        "url":   "https://www.tavernachryslerdodgejeepramfiat.com/used/Chrysler/2019-Chrysler-Pacifica-a3b2a805ac184121ce021fae2884b994.htm",
+        "expect_make": "Chrysler",
+    },
+    {
+        # DealerInspire-platform sentinel (same platform Holman is on) so that
+        # coverage of VIN-in-URL dealer sites isn't lost by the Taverna migration.
+        "name":  "Arrigo CDJR of West Palm Beach (sentinel, DealerInspire)",
+        "url":   "https://www.arrigochryslerdodgejeepramofwestpalmbeach.com/inventory/new-2026-jeep-compass-latitude-4x4-utility-3c4njdbn2tt198610/",
         "expect_make": "Jeep",
     },
 ]

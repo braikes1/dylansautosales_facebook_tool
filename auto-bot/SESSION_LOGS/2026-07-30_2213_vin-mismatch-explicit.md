@@ -113,3 +113,95 @@ VIN-match/fallback block inside `scrape_url()`. No changes to the FireCrawl requ
   `vehicles[0]`, unchanged) on Dealer.com-style platforms (opaque hash in URL). Not treated as
   a gap to close here — task scope was the silent-fallback behavior, not universal VIN
   coverage.
+
+---
+
+## Addendum — 2026-07-30 22:31 EDT: fixed the stale `regression_test.py` sentinel
+
+**Task:** `regression_test.py`'s Taverna sentinel URL 404s (flagged as a known follow-up
+above and in the diagnosis report) — domain migrated DealerInspire → Dealer.com. Replace with
+a current live Taverna URL, and add a live DealerInspire-platform sentinel (Arrigo) so that
+platform's coverage isn't lost in the migration.
+
+**Constraint:** only `api/regression_test.py` and its `DEALERS` sentinel list — no other test
+or code changes.
+
+### Changes
+
+- Replaced the dead Taverna URL (`tavernacdjr.com/…/2025-Jeep-Wrangler-4xe-NP37834.htm`, 404)
+  with a **used** Chrysler Pacifica VDP on the current domain
+  (`tavernachryslerdodgejeepramfiat.com/used/Chrysler/2019-Chrysler-Pacifica-…`). A **new**-vehicle
+  URL on this platform was tried first (`…/new/Ram/2026-Ram-1500-…`) and worked, but its
+  Mileage field flaked between runs — the page shows MPG instead of an odometer reading for
+  new stock, and FireCrawl's extractor sometimes returned `""` for that field instead of
+  `"N/A"`, non-deterministically failing the checklist's `Mileage` check. The used listing has
+  a real odometer reading (`"70,123 miles"`), which is deterministic and doesn't depend on
+  extractor phrasing — a more reliable sentinel.
+- Added a second sentinel: a live Arrigo CDJR of West Palm Beach VDP (the same DealerInspire
+  platform Holman is on, and the live URL already confirmed working in the diagnosis report),
+  so DealerInspire-platform coverage isn't lost by moving Taverna off that platform.
+- Holman was left untouched (still the canary, still DealerInspire, VIN-in-URL — unaffected).
+
+### VERIFY
+
+```
+$ python api/regression_test.py
+
+TESTING: Holman Honda (canary)                          -> [PASS] PASS
+TESTING: Taverna Chrysler (sentinel, Dealer.com)         -> [PASS] PASS
+TESTING: Arrigo CDJR of West Palm Beach (sentinel, DealerInspire) -> [PASS] PASS
+
+OVERALL: [PASS] BOTH DEALERS PASS
+```
+
+Taverna result:
+```json
+{
+  "Mileage": "70,123 miles",
+  "VIN": "2C4RC1BG0KR588960",
+  "Year": "2019",
+  "Make": "Chrysler",
+  "Model": "Pacifica",
+  "Price": "Not specified",
+  "Interior Color": "Toffee/Cognac/Alloy",
+  "Exterior Color": "Bright White Clearcoat",
+  "Body Type": "Minivan/Van",
+  "Condition": "Used",
+  "Fuel Type": "Gasoline"
+}
+images count: 1
+```
+
+Arrigo result:
+```json
+{
+  "Mileage": "N/A",
+  "VIN": "3C4NJDBN2TT198610",
+  "Year": "2026",
+  "Make": "Jeep",
+  "Model": "Compass",
+  "Price": "$25,983",
+  "Interior Color": "Black",
+  "Exterior Color": "Bright White Clear-Coat",
+  "Body Type": "Sport Utility",
+  "Condition": "New",
+  "Fuel Type": "Gasoline"
+}
+images count: 26
+```
+
+Re-ran the full script an additional time back-to-back: both new sentinels (Taverna, Arrigo)
+passed again consistently. The Holman canary itself flaked once on a later re-run (its
+`Description` field came back short/generic on one call) — pre-existing FireCrawl LLM
+extraction non-determinism already documented in the parent session log, unrelated to this
+change, and out of scope (Holman's URL/config wasn't touched).
+
+### Scope confirmation
+
+```
+$ git diff --stat -- api/regression_test.py
+ api/regression_test.py | 17 +++++++++++++----
+```
+Diff touches only the module docstring's dealer-list summary line and the `DEALERS` list
+entries (Taverna URL/name/expect_make + comment, new Arrigo entry). No changes to `scrape()`,
+`_FC_SCHEMA`, `CHECKLIST`, or any other logic in the file.
