@@ -66,6 +66,43 @@ these are live third-party dealer URLs and can go stale again (vehicle sold, sit
 redesign) — re-run `python api/regression_test.py` periodically and re-harvest sentinel URLs
 if it starts failing.
 
+## `/fb/scrape_url` now returns the full photo gallery on Dealer.com VDPs (2026-07-31)
+
+**Fixed.** Diagnosis: `SESSION_LOGS/2026-07-30_0038_mercedes-tampa-diagnosis.md`.
+Fix: `SESSION_LOGS/2026-07-31_0057_dealercom-photo-fix.md`.
+
+Mercedes-Benz of Tampa (`mboftampabay.com`, Dealer.com) VDPs returned only 4 of 33 photos. All 33
+are server-rendered into the initial HTML as a `wisVehicle.images` JSON array inside a `<script>`
+tag, but `scrape_url` requested only `formats: ["markdown", "extract"]` and FireCrawl's
+HTML→markdown conversion drops `<script>` contents — so just 6 URLs reached the LLM extractor, which
+picked 4. Not lazy-load or pagination; no headless browser needed.
+
+`scrape_url` now also requests `rawHtml` and parses the blob directly
+(`_extract_dealercom_gallery` + `_scan_json_literal` in `api/main.py`, stdlib `json`/`re` only, no new
+deps). Falls back to the previous LLM-extracted list verbatim on any page without the blob. The log
+line reports which source was used: `images=N (src=wisVehicle|llm-extract)`.
+
+- Verified 4 → **33** on both MB Tampa VDPs; deterministic across 3 consecutive runs (byte-identical
+  URL lists). The LLM path it replaces was not — Arrigo returns 10/11/26 photos run-to-run.
+- Blob format verified consistent across **four** VDPs / three dealer groups (MB Tampa ×2, Taverna,
+  Courtesy Cars) before implementing: always `"wisVehicle":{"images":[…]}`, entries
+  `{alt,id,provider,title,uri}`, count matching the page's own `1 of N Photos` counter.
+- Do **not** pin the image host (Taverna uses `images.dealer.com`, others `pictures.dealer.com`) or
+  filter by dealer slug (Courtesy Cars legitimately serves `mercedesbenzoftampa`-slug photos).
+- The `crownnissangreenville` template stray **cannot** reach the blob — checked all four; it lives
+  outside it. No slug/domain filter was added on purpose.
+
+Known follow-ups:
+- **The Holman canary URL is stale**: it 404s through the real endpoint (URL VIN
+  `2HGFE2F26TH600118`, page now serves `2HGFE2F51TH607925`) while `regression_test.py` reports PASS,
+  because the harness takes `vehicles[0]` and has no VIN check. Confirmed pre-existing at `9c67790`,
+  unrelated to this fix. Re-harvest the URL; consider porting the VIN-match into the harness.
+- `regression_test.py` duplicates `scrape_url`'s logic and does **not** exercise this fix; harness and
+  endpoint now disagree on both VIN handling and photo sourcing.
+- DealerInspire photo counts are still LLM-sourced and unstable (10–26 on one unchanged Arrigo page).
+- `rawHtml` raises the FireCrawl response to ~860 KB–1.5 MB per VDP (from ~30 KB); no timeouts seen at
+  the existing 60 s budget.
+
 ## Supabase
 
 Custom `users` table (NOT Supabase Auth):

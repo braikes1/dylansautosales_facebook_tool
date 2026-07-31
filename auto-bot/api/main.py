@@ -263,6 +263,91 @@ def _extract_vin_from_url(url: str) -> Optional[str]:
     return m.group(0).upper() if m else None
 
 
+# Dealer.com VDPs embed the complete photo gallery as JSON inside a <script>
+# tag ("wisVehicle":{"images":[...]}). FireCrawl's markdown conversion drops
+# <script> contents, so the LLM extractor only ever sees the handful of photos
+# the carousel renders eagerly — 4 of 33 on the pages that prompted this. Read
+# the blob straight out of rawHtml instead when it's present.
+# See SESSION_LOGS/2026-07-30_0038_mercedes-tampa-diagnosis.md.
+_WIS_VEHICLE_RE = re.compile(r'"wisVehicle"')
+_WIS_IMAGES_RE = re.compile(r'"images"\s*:\s*')
+# How far after "wisVehicle" its "images" key may sit. Observed at exactly 14
+# chars on all four dealers sampled ('"wisVehicle":{"images":'); the window is
+# slack for markup differences. Kept tight so the two same-length "images"
+# arrays elsewhere in the document can't be picked up by mistake.
+_WIS_IMAGES_WINDOW = 6000
+
+
+def _scan_json_literal(text: str, start: int) -> Optional[str]:
+    """Return the balanced JSON array/object literal beginning at `start`.
+    String-aware, so brackets inside string values don't corrupt the depth
+    count. Returns None if `start` isn't a literal or the literal is unclosed."""
+    if start >= len(text) or text[start] not in "[{":
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(text)):
+        c = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            continue
+        if c == '"':
+            in_str = True
+        elif c in "[{":
+            depth += 1
+        elif c in "]}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    return None
+
+
+def _extract_dealercom_gallery(raw_html: str) -> List[str]:
+    """Pull the full photo list out of a Dealer.com VDP's embedded wisVehicle
+    JSON. Returns [] for any page without that blob (i.e. every non-Dealer.com
+    site), so callers fall back to the LLM-extracted images."""
+    if not raw_html:
+        return []
+
+    wis_positions = [m.start() for m in _WIS_VEHICLE_RE.finditer(raw_html)]
+    if not wis_positions:
+        return []
+
+    best: list = []
+    for m in _WIS_IMAGES_RE.finditer(raw_html):
+        if not any(0 < m.start() - w < _WIS_IMAGES_WINDOW for w in wis_positions):
+            continue
+        literal = _scan_json_literal(raw_html, m.end())
+        if not literal:
+            continue
+        try:
+            parsed = json.loads(literal)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(parsed, list) and len(parsed) > len(best):
+            best = parsed
+
+    urls: List[str] = []
+    seen = set()
+    for entry in best:
+        # Observed shape on all four dealers sampled is
+        # {"alt","id","provider","title","uri"}; a bare string is accepted too
+        # in case a dealer serves the simpler form.
+        uri = entry.get("uri") if isinstance(entry, dict) else entry
+        if not isinstance(uri, str) or not uri.startswith("http"):
+            continue
+        if uri not in seen:
+            seen.add(uri)
+            urls.append(uri)
+    return urls
+
+
 _FC_SCHEMA = {
     "type": "object",
     "properties": {
@@ -309,8 +394,11 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
             "Content-Type": "application/json",
         },
         json={
+            # rawHtml is requested so the Dealer.com gallery blob is available
+            # to _extract_dealercom_gallery below; markdown/extract are
+            # unchanged and still drive every non-photo field.
             "url": body.url,
-            "formats": ["markdown", "extract"],
+            "formats": ["markdown", "rawHtml", "extract"],
             "extract": {"schema": _FC_SCHEMA},
         },
         timeout=60,
@@ -374,13 +462,21 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
     if result.get("Model"):
         result["Model"] = _strip_body_type_suffix(result["Model"])
 
-    # Images — full gallery from FireCrawl
-    raw_images = vehicle.get("images") or []
-    result["images"] = [u for u in raw_images if isinstance(u, str) and u.startswith("http")]
+    # Images — prefer the complete gallery embedded in the page (Dealer.com)
+    # over the LLM's markdown-visible subset, which is missing most of it.
+    # Everything else falls back to the extractor's list unchanged.
+    gallery = _extract_dealercom_gallery(fc_data["data"].get("rawHtml") or "")
+    if gallery:
+        result["images"] = gallery
+        image_source = "wisVehicle"
+    else:
+        raw_images = vehicle.get("images") or []
+        result["images"] = [u for u in raw_images if isinstance(u, str) and u.startswith("http")]
+        image_source = "llm-extract"
 
     print(
         f"[scrape_url] url={body.url} | vehicle={result.get('Year')} {result.get('Make')} {result.get('Model')} "
-        f"| images={len(result['images'])} | fields={list(result.keys())}",
+        f"| images={len(result['images'])} (src={image_source}) | fields={list(result.keys())}",
         flush=True,
     )
 
