@@ -1,7 +1,7 @@
 # Design — Scrub usage limiting (monthly allowance + purchased credits)
 
-Status: **proposed, not implemented.** For review. No code written.
-Date: 2026-08-07. Against `api/main.py` @ `aa698d7`.
+Status: **product decisions settled (§9); implementation in progress.**
+Date: 2026-08-07, decisions settled 2026-08-10. Against `api/main.py` @ `aa698d7`.
 
 ## Goal
 
@@ -47,16 +47,17 @@ production table row does not.
 ```jsonc
 {
   "version": 1,
-  "enforcement_mode": "shadow",        // "off" | "shadow" | "enforce"  — PLACEHOLDER
+  "enforcement_mode": "shadow",        // "off" | "shadow" | "enforce" — SETTLED: ships as "shadow"
   "features": {
     "scrub": {
-      "cost_per_scrub": 1,             // PLACEHOLDER
+      "cost_per_scrub": 1,             // PLACEHOLDER — real number TBD
       "refund_on_hard_error": true,    // image fetch / OpenAI call threw → give the unit back
-      "refund_on_no_watermark": false, // PLACEHOLDER — the vision call was still paid for
-      "credits_usable_without_subscription": true,  // PLACEHOLDER — see Open Question 1
+      "refund_on_no_watermark": false, // SETTLED (§9.2) — the vision call ran, so it is charged
+      "credits_usable_without_subscription": false, // SETTLED (§9.1/§9.3) — see note below
       "tiers": {
-        "free":     { "monthly_allowance": 0 },     // PLACEHOLDER
-        "standard": { "monthly_allowance": 100 },   // PLACEHOLDER
+        // SETTLED (§9.3): there is no free tier. A user without an active paid
+        // subscription has no entitlement at all and never reaches the meter.
+        "standard": { "monthly_allowance": 100 },   // PLACEHOLDER — real number TBD
         "pro":      { "monthly_allowance": 500 }    // PLACEHOLDER — tier not launched
       }
     }
@@ -78,8 +79,9 @@ production table row does not.
 usage data accumulate against candidate limits before any customer gets a 402 — the right way to
 pick numbers that "aren't finalized yet".
 
-Unknown tier string → falls back to the `free` policy, and logs. Fail closed on allowance,
-not on the whole request.
+Unknown or absent tier (including `"free"`, which now means *no active subscription* rather than
+a real entitlement) → **no access**: the existing tier gate rejects the request before the meter is
+consulted. There is no zero-allowance path to fall through to. Log the unknown tier string.
 
 ---
 
@@ -347,7 +349,9 @@ grant. Stripe retries aggressively and Render free-tier cold starts cause timeou
 when-not-if.
 
 Also: `customer.subscription.deleted` sets tier=free today. It must **not** zero credits — they're
-purchased and non-expiring. See Open Question 1 for whether they remain *spendable*.
+purchased and non-expiring, and they survive to be spent if the user re-subscribes (§9.1). While
+the subscription is gone the balance is simply unreachable, because the tier gate rejects the
+request before the meter runs (§9.3).
 
 ---
 
@@ -362,30 +366,56 @@ purchased and non-expiring. See Open Question 1 for whether they remain *spendab
 
 ---
 
-## 9. Open questions for review
+## 9. Settled product decisions
 
-1. **Do credits stay spendable after a downgrade to free?** They were paid for, so ethically yes,
-   and `credits_usable_without_subscription: true` is the proposed placeholder. But it means a
-   free user can scrub, which contradicts today's hard "Standard only" gate. Alternative: credits
-   are retained but frozen until re-subscribe. This is a product call, not a technical one.
-2. **Charge for a no-watermark result?** The vision call is paid for either way (~40% of the cost
-   of a full scrub). Proposed placeholder: yes, charge (`refund_on_no_watermark: false`). If that
-   feels punitive, the alternative is a cheaper `cost_per_detection` — the unit model supports it.
-3. **Does the free tier get any allowance?** Proposed `0` (preserves today's 403 behavior exactly).
-   A small non-zero allowance would be a trial lever, but it also removes the tier gate's meaning.
-4. **Allowance rollover?** Proposed: no — unused allowance expires at period end (credits are the
-   non-expiring bucket, by design). Worth confirming that's the intent.
-5. **Config file vs table.** Recommending file. If you want to change limits without a Render
-   redeploy, say so now and the `app_config` table goes in from the start.
+Decided 2026-08-10. These are no longer open; the sections above reflect them.
+
+1. **Purchased credits are non-expiring and survive tier changes.** A user moving between paid
+   tiers (Standard ↔ Pro) keeps their balance untouched, and `customer.subscription.deleted`
+   must never zero it.
+
+   *Interaction with §9.3, worth stating explicitly:* since all access requires an active paid
+   subscription, credits are **retained but unreachable while unsubscribed** — the tier gate
+   rejects the request before the meter is consulted, so there is no path on which a subscription-less
+   user spends a credit. Hence `credits_usable_without_subscription: false`. "Non-expiring" here
+   means the balance is never cleared or decayed, not that it is spendable in every account state.
+   Re-subscribing restores access to the full retained balance.
+
+2. **A `{scrubbed: false}` result still consumes a unit.** The vision call ran and was billed by
+   OpenAI regardless of whether a watermark was found, so the user is charged.
+   `refund_on_no_watermark: false`. Hard errors (image fetch failed, OpenAI threw) still refund —
+   that's `refund_on_hard_error: true` and is a separate case.
+
+3. **There is no free tier.** Both scrape and scrub require an active paid subscription. `"free"`
+   persists only as the DB value meaning *no active subscription*; it carries no allowance and no
+   entitlement, and there is no zero-allowance path to design around. Unknown/absent tier → 403 at
+   the existing gate, before any metering.
+
+4. **No allowance rollover.** Unused monthly allowance expires at period end and resets to zero.
+   Purchased credits remain the only non-expiring bucket, by design.
+
+### Still open (technical, not product)
+
+- **Config file vs table.** Still recommending the file (`api/config/usage_limits.json`) behind
+  the `get_config()` accessor. Moving to an `app_config` table later is a change inside that one
+  function. Flag it if limits need to change without a Render redeploy.
+- **The real numbers.** `cost_per_scrub`, per-tier `monthly_allowance`, and credit pack
+  sizes/prices remain placeholders pending actual figures. `enforcement_mode: "shadow"` exists
+  precisely so these can be picked from observed usage rather than guessed.
 
 ## 10. Suggested build order
 
-1. Migration + config file + `usage.py` with `enforcement_mode: "off"`. Ships dead code, zero risk.
-2. Webhook fix (`mode` branch) + period mirroring. **This is the one that must land before any
-   credit pack is sellable.**
-3. `GET /usage/status` + `create-credit-checkout` + grant path.
-4. Flip to `"shadow"`, collect a couple of weeks of real usage, pick the real numbers.
-5. Client UI for the 402 shape, then flip to `"enforce"`.
+Revised 2026-08-10: the webhook fix moves to step 1 and ships on its own, ahead of any new
+feature work, because it is a live production bug (§7) independent of this design.
+
+1. **Webhook `mode` branch fix** — standalone commit. Buying anything one-time currently grants
+   a subscription tier. Must land before a credit pack is sellable, and doesn't depend on the
+   rest of this work.
+2. Migration + config file + `usage.py`, shipping with `enforcement_mode: "shadow"`.
+3. Period mirroring onto `users` (`invoice.paid`, `customer.subscription.updated`).
+4. `GET /usage/status` + `create-credit-checkout` + grant path.
+5. Collect a couple of weeks of real usage under `"shadow"`, pick the real numbers.
+6. Client UI for the 402 shape, then flip to `"enforce"`.
 
 Tests: extend the mocked pattern in `api/test_billing.py` — period math around month-end anchors
 (31st → February), concurrent-consume against the last unit, webhook idempotency on a replayed
