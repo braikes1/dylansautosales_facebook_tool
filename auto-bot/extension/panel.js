@@ -157,6 +157,7 @@ function init() {
   $("#btnSendFacebook").addEventListener("click", sendToFacebookFromDetail);
   $("#btnDownloadSelected").addEventListener("click", onDownloadSelectedClick);
   $("#btnScrubSelected").addEventListener("click", onScrubSelectedClick);
+  $("#btnDeleteSelected").addEventListener("click", onDeleteSelectedClick);
   renderList();
   renderDetail();
 }
@@ -297,7 +298,6 @@ function renderDetail() {
 
 function renderPhotos(urls) {
   const grid = $("#photosGrid");
-  const count = $("#photosCount");
   grid.innerHTML = "";
   const scrubStatus = $("#scrubStatus");
   if (scrubStatus) scrubStatus.hidden = true;
@@ -315,37 +315,36 @@ function renderPhotos(urls) {
     img.alt = "Vehicle photo";
     item.appendChild(img);
 
-    // Corner delete control. Its click is stopped from bubbling to the
-    // tile's select-toggle handler below — the two gestures (tap the × to
-    // remove, tap anywhere else to select) must not trigger each other.
-    const del = document.createElement("span");
-    del.className = "photo-delete";
-    del.textContent = "×";
-    del.setAttribute("role", "button");
-    del.setAttribute("aria-label", "Remove photo");
-    del.addEventListener("click", (e) => {
-      e.stopPropagation();
-      item.remove();
-      updatePhotosCount();
-      // A removed photo may have been selected — the selection count changes.
-      refreshPhotoActionButtons();
-    });
-    item.appendChild(del);
+    // Selected-state checkmark badge. Hidden by default via CSS
+    // (.photo-item.selected .photo-selected-badge), shown purely by the
+    // parent's class — no listener of its own, it's not a click target.
+    const badge = document.createElement("span");
+    badge.className = "photo-selected-badge";
+    badge.textContent = "✓";
+    badge.setAttribute("aria-hidden", "true");
+    item.appendChild(badge);
 
-    // Click anywhere else on the tile toggles selection (highlight/outline),
-    // replacing the previous checkbox.
+    // There is no per-photo delete control anymore — deleting is a top-level
+    // action (the trash button) that acts on the current selection. Clicking
+    // anywhere on the tile just toggles selection.
     item.addEventListener("click", () => {
       item.classList.toggle("selected");
       refreshPhotoActionButtons();
     });
     grid.appendChild(item);
   });
-  function updatePhotosCount() {
-    const n = grid.querySelectorAll("img").length;
-    count.textContent = n ? `${n} photo${n === 1 ? "" : "s"}` : "No photos";
-  }
-  updatePhotosCount();
+  refreshPhotosCountBadge();
   refreshPhotoActionButtons();
+}
+
+// Hoisted out of renderPhotos so onDeleteSelectedClick() can also call it
+// after removing tiles directly, without needing renderPhotos' closure.
+function refreshPhotosCountBadge() {
+  const grid = $("#photosGrid");
+  const count = $("#photosCount");
+  if (!grid || !count) return;
+  const n = grid.querySelectorAll("img").length;
+  count.textContent = n ? `${n} photo${n === 1 ? "" : "s"}` : "No photos";
 }
 
 /* ========== DETAIL FLOW ========== */
@@ -685,12 +684,10 @@ async function runScrubBatch(items) {
   return { scrubbed, failed, blocked };
 }
 
-/* ========== PER-PHOTO SELECTION (click a tile to select it, tap × to
-   remove it) — the download and Scrub buttons at the top of the panel act on
-   whatever's currently selected. This replaces the previous global "Remove
-   dealer watermarks" toggle and its checkbox-based selection entirely;
-   nothing else in the codebase read the toggle or the checkbox state, so
-   both were free to remove without touching any other flow. ========== */
+/* ========== PER-PHOTO SELECTION (click a tile to select it) — the download,
+   Scrub, and trash buttons at the top of the panel all act on whatever's
+   currently selected. Deleting is a top-level action now, not a per-tile
+   control: there is no click target on the tile itself for it. ========== */
 
 function getSelectedPhotoItems() {
   return Array.from($("#photosGrid").querySelectorAll(".photo-item.selected"));
@@ -700,8 +697,10 @@ function refreshPhotoActionButtons() {
   const disabled = scrubBatchRunning || getSelectedPhotoItems().length === 0;
   const dl = $("#btnDownloadSelected");
   const sc = $("#btnScrubSelected");
+  const del = $("#btnDeleteSelected");
   if (dl) dl.disabled = disabled;
   if (sc) sc.disabled = disabled;
+  if (del) del.disabled = disabled;
 }
 
 // Derives a download filename from whatever's currently in img.src — a
@@ -753,6 +752,17 @@ async function onScrubSelectedClick() {
   refreshPhotoActionButtons();
   await runScrubBatch(items);
   scrubBatchRunning = false;
+  refreshPhotoActionButtons();
+}
+
+// Removes exactly the selected tiles from the listing. Independent of
+// Download/Scrub — acts on the same selection but never on their behalf, and
+// they never trigger it.
+function onDeleteSelectedClick() {
+  const items = getSelectedPhotoItems();
+  if (!items.length) return;
+  items.forEach((item) => item.remove());
+  refreshPhotosCountBadge();
   refreshPhotoActionButtons();
 }
 

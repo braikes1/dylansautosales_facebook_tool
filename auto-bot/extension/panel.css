@@ -461,45 +461,55 @@ main::-webkit-scrollbar-thumb { background: var(--border-input); border-radius: 
 
 .photo-item:hover { border-color: var(--accent); }
 
-/* Persistent highlight while selected (click-to-select, no checkbox) —
-   the box-shadow ring keeps this visually distinct from .scrubbed, which
-   only changes border-color, since a photo can be both at once. */
+/* Selected state, Apple-Photos-style: three layers together, not
+   alternatives — a dim scrim over the photo (::before, so it doesn't
+   collide with .scrubbing's ::after spinner), an accent border + glow
+   ring, and a checkmark badge (a real element, .photo-selected-badge). */
 .photo-item.selected {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-glow);
 }
-
-/* Corner delete control, above the ::after overlay (z-index) so it stays
-   visible and clickable. Its own click is stopped from bubbling to the
-   tile's select-toggle handler. */
-.photo-delete {
+.photo-item.selected::before {
+  content: '';
   position: absolute;
-  top: 4px;
+  inset: 0;
+  z-index: 1;
+  background: rgba(0,0,0,0.35);
+  pointer-events: none;
+}
+
+/* Checkmark badge, bottom-right. Purely CSS-driven by the parent's
+   .selected class — not a click target, so it needs no listener/
+   stopPropagation of its own. z-index 2 keeps it above both the dim
+   scrim (::before, z-index 1) and the scrubbing spinner (::after,
+   z-index 1) so it's always visible regardless of scrub state. */
+.photo-selected-badge {
+  position: absolute;
+  bottom: 4px;
   right: 4px;
   z-index: 2;
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: rgba(0,0,0,0.55);
+  background: var(--accent);
   color: #fff;
-  display: flex;
+  display: none;
   align-items: center;
   justify-content: center;
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
-  cursor: pointer;
-  transition: background 0.15s;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.35);
 }
-.photo-delete:hover { background: rgba(164,20,20,0.9); }
+.photo-item.selected .photo-selected-badge { display: flex; }
 
 .photo-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   margin-bottom: 8px;
 }
-.photo-actions .scrub-status { margin-left: auto; }
 .photo-action-btn {
   display: inline-flex;
   align-items: center;
@@ -516,6 +526,10 @@ main::-webkit-scrollbar-thumb { background: var(--border-input); border-radius: 
   line-height: 1;
 }
 .photo-action-btn .sparkle { font-size: 13px; }
+.photo-action-btn.danger:hover:not(:disabled) {
+  background: var(--accent);
+  color: #fff;
+}
 
 .photo-hint {
   margin: 0;
@@ -524,7 +538,13 @@ main::-webkit-scrollbar-thumb { background: var(--border-input); border-radius: 
   text-align: center;
 }
 
-.scrub-status { font-size: 10.5px; color: var(--text-hint); white-space: nowrap; }
+.scrub-status {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-hint);
+  white-space: nowrap;
+  margin-bottom: 4px;
+}
 
 /* Remaining allowance / credits, shown once /usage/status has answered. */
 .scrub-quota {
