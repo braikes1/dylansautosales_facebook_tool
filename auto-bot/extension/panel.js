@@ -692,9 +692,28 @@ async function onScrubToggle() {
  * Renders through the exact same functions the real 402/403/error paths
  * call — this exercises the rendering, not a parallel copy of it. Does not
  * touch the network, the server, or enforcement_mode. Safe to leave in.
+ *
+ * #scrubNotice/#scrubQuota live inside #view-detail, which panel.css hides
+ * (`.view { display: none }`) until switchView("detail") makes it active — so
+ * each call below switches to the detail view with a synthetic vehicle first,
+ * or the mutations are invisible even though they ran without error. The
+ * synthetic state.detail satisfies renderDetail()'s loading/apiError checks
+ * so it falls through to the normal render instead of the loading spinner.
  */
+function _mfDebugShowDetailView() {
+  if (!state.detail || state.detail.loading || state.detail.apiError) {
+    state.detail = {
+      base: { title: "2023 Honda Accord (debug)" },
+      fields: {}, images: [], url: "", html: "", loading: false, apiError: null,
+    };
+  }
+  switchView("detail");
+  renderDetail();
+}
+
 window.__mfDebug = {
   quotaExhausted() {
+    _mfDebugShowDetailView();
     renderScrubBlocked({
       code: "scrub_quota_exhausted",
       message: "You've used all 100 scrubs in your current plan period.",
@@ -712,6 +731,7 @@ window.__mfDebug = {
     });
   },
   noSubscription(credits = 40) {
+    _mfDebugShowDetailView();
     renderScrubBlocked({
       code: "scrub_requires_subscription",
       message: "An active subscription is required to scrub photos.",
@@ -721,6 +741,7 @@ window.__mfDebug = {
     });
   },
   partialFailure(failed = 2, total = 5) {
+    _mfDebugShowDetailView();
     showScrubNotice({
       neutral: true,
       title: `${failed} photo${failed === 1 ? "" : "s"} couldn't be processed`,
@@ -730,6 +751,7 @@ window.__mfDebug = {
     });
   },
   quota(remaining = 42, limit = 100, credits = 0) {
+    _mfDebugShowDetailView();
     applyUsageBlock({
       allowance_remaining: remaining,
       allowance_limit: limit,
@@ -737,6 +759,7 @@ window.__mfDebug = {
     });
   },
   clear() {
+    _mfDebugShowDetailView();
     hideScrubNotice();
     usageState = null;
     renderScrubQuota();
