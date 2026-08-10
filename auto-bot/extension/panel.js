@@ -264,6 +264,13 @@ function renderDetail() {
     content.hidden = true;
     return;
   }
+  if (state.detail.apiError) {
+    loading.innerHTML = `<span style="color:#ef4444;">⚠ API Error: ${state.detail.apiError}<br><br>Make sure the AutoBot launcher app is open and the server is running (green dot).<br>Then click the vehicle card again.</span>`;
+    loading.hidden = false;
+    content.hidden = true;
+    return;
+  }
+
   const { base, fields, images } = state.detail;
   loading.hidden = true;
   content.hidden = false;
@@ -325,16 +332,27 @@ function openDetailFor(vehicle) {
     alert("No detail link for this vehicle.");
     return;
   }
-  state.detail = { base: vehicle, fields: {}, images: [], url: vehicle.detailUrl, html: "", loading: true };
+  state.detail = {
+    base: vehicle,
+    fields: {},
+    images: [],
+    url: vehicle.detailUrl,
+    html: "",
+    loading: true,
+    apiError: null,
+  };
   switchView("detail");
   renderDetail();
   chrome.runtime.sendMessage(
     { type: "FETCH_DETAIL_VIA_API", detailUrl: vehicle.detailUrl },
     (resp) => {
       if (!resp || !resp.ok) {
+        const errMsg = (resp && resp.error) ? resp.error : "Could not reach the local API server.";
+        console.error("AI detail fetch failed:", resp);
         state.detail.loading = false;
         state.detail.fields = {};
         state.detail.images = [];
+        state.detail.apiError = errMsg;
         renderDetail();
         return;
       }
