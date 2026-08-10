@@ -442,15 +442,16 @@ main::-webkit-scrollbar-thumb { background: var(--border-input); border-radius: 
   object-fit: cover;
 }
 
+/* Generic overlay layer: empty/invisible by default, content supplied by
+   whichever state activates it (currently just .scrubbing's "…" spinner). */
 .photo-item::after {
-  content: '✕';
+  content: '';
   position: absolute;
   inset: 0;
   z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(164,20,20,0.78);
   color: #fff;
   font-size: 15px;
   font-weight: 700;
@@ -458,35 +459,39 @@ main::-webkit-scrollbar-thumb { background: var(--border-input); border-radius: 
   transition: opacity 0.15s;
 }
 
-/* Selection checkbox, above the ::after delete overlay (z-index) so it stays
-   visible and clickable on hover instead of being covered/eaten by it. */
-.photo-checkbox {
+.photo-item:hover { border-color: var(--accent); }
+
+/* Persistent highlight while selected (click-to-select, no checkbox) —
+   the box-shadow ring keeps this visually distinct from .scrubbed, which
+   only changes border-color, since a photo can be both at once. */
+.photo-item.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-glow);
+}
+
+/* Corner delete control, above the ::after overlay (z-index) so it stays
+   visible and clickable. Its own click is stopped from bubbling to the
+   tile's select-toggle handler. */
+.photo-delete {
   position: absolute;
   top: 4px;
-  left: 4px;
+  right: 4px;
   z-index: 2;
   width: 18px;
   height: 18px;
-  border-radius: 5px;
-  background: rgba(0,0,0,0.5);
+  border-radius: 50%;
+  background: rgba(0,0,0,0.55);
+  color: #fff;
   display: flex;
   align-items: center;
   justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
   cursor: pointer;
+  transition: background 0.15s;
 }
-.photo-checkbox input {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  cursor: pointer;
-  accent-color: var(--accent);
-}
-
-.photo-item:hover::after { opacity: 1; }
-.photo-item:hover {
-  border-color: var(--accent);
-  transform: scale(0.96);
-}
+.photo-delete:hover { background: rgba(164,20,20,0.9); }
 
 .photo-actions {
   display: flex;
@@ -494,6 +499,7 @@ main::-webkit-scrollbar-thumb { background: var(--border-input); border-radius: 
   gap: 8px;
   margin-bottom: 8px;
 }
+.photo-actions .scrub-status { margin-left: auto; }
 .photo-action-btn {
   display: inline-flex;
   align-items: center;
@@ -518,46 +524,6 @@ main::-webkit-scrollbar-thumb { background: var(--border-input); border-radius: 
   text-align: center;
 }
 
-/* ── SCRUB TOGGLE ── */
-.scrub-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.scrub-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  user-select: none;
-}
-.scrub-toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
-.scrub-slider {
-  position: relative;
-  width: 34px;
-  height: 20px;
-  border-radius: 999px;
-  background: var(--border);
-  transition: background 0.15s;
-  flex-shrink: 0;
-}
-.scrub-slider::before {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #fff;
-  transition: transform 0.15s;
-}
-.scrub-toggle input:checked + .scrub-slider { background: var(--accent); }
-.scrub-toggle input:checked + .scrub-slider::before { transform: translateX(14px); }
-.scrub-toggle input:disabled + .scrub-slider { opacity: 0.5; }
-.scrub-label { font-size: 11.5px; font-weight: 600; color: var(--text); }
 .scrub-status { font-size: 10.5px; color: var(--text-hint); white-space: nowrap; }
 
 /* Remaining allowance / credits, shown once /usage/status has answered. */

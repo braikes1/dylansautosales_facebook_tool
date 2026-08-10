@@ -155,7 +155,6 @@ function init() {
   $("#scrapeBtn").addEventListener("click", scrapeCurrentPage);
   $("#backToList").addEventListener("click", () => switchView("list"));
   $("#btnSendFacebook").addEventListener("click", sendToFacebookFromDetail);
-  $("#scrubToggle").addEventListener("change", onScrubToggle);
   $("#btnDownloadSelected").addEventListener("click", onDownloadSelectedClick);
   $("#btnScrubSelected").addEventListener("click", onScrubSelectedClick);
   renderList();
@@ -300,10 +299,7 @@ function renderPhotos(urls) {
   const grid = $("#photosGrid");
   const count = $("#photosCount");
   grid.innerHTML = "";
-  // Reset the scrub toggle for each freshly-rendered vehicle (photos start unscrubbed).
-  const scrubToggle = $("#scrubToggle");
   const scrubStatus = $("#scrubStatus");
-  if (scrubToggle) scrubToggle.checked = false;
   if (scrubStatus) scrubStatus.hidden = true;
   hideScrubNotice();
   const clean = [...new Set(urls.filter((u) => typeof u === "string" && u))];
@@ -319,31 +315,34 @@ function renderPhotos(urls) {
     img.alt = "Vehicle photo";
     item.appendChild(img);
 
-    // Selection checkbox for the download/scrub-selected actions below the
-    // grid. Wrapped in its own label so the whole small hitbox is clickable,
-    // and its click is stopped from bubbling to the item's own click-to-remove
-    // handler — the two gestures (tap tile to remove, check box to select)
-    // must not trigger each other.
-    const cbWrap = document.createElement("label");
-    cbWrap.className = "photo-checkbox";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cbWrap.appendChild(cb);
-    cbWrap.addEventListener("click", (e) => e.stopPropagation());
-    cb.addEventListener("change", refreshPhotoActionButtons);
-    item.appendChild(cbWrap);
-
-    item.addEventListener("click", () => {
+    // Corner delete control. Its click is stopped from bubbling to the
+    // tile's select-toggle handler below — the two gestures (tap the × to
+    // remove, tap anywhere else to select) must not trigger each other.
+    const del = document.createElement("span");
+    del.className = "photo-delete";
+    del.textContent = "×";
+    del.setAttribute("role", "button");
+    del.setAttribute("aria-label", "Remove photo");
+    del.addEventListener("click", (e) => {
+      e.stopPropagation();
       item.remove();
       updatePhotosCount();
-      // A removed photo may have been checked — the selection count changes.
+      // A removed photo may have been selected — the selection count changes.
+      refreshPhotoActionButtons();
+    });
+    item.appendChild(del);
+
+    // Click anywhere else on the tile toggles selection (highlight/outline),
+    // replacing the previous checkbox.
+    item.addEventListener("click", () => {
+      item.classList.toggle("selected");
       refreshPhotoActionButtons();
     });
     grid.appendChild(item);
   });
   function updatePhotosCount() {
     const n = grid.querySelectorAll("img").length;
-    count.textContent = n ? `${n} selected` : "No photos";
+    count.textContent = n ? `${n} photo${n === 1 ? "" : "s"}` : "No photos";
   }
   updatePhotosCount();
   refreshPhotoActionButtons();
@@ -574,12 +573,12 @@ function renderScrubBlocked(detail) {
   }
 }
 
-/* ========== SCRUB BATCH (shared by the global toggle and the per-photo
-   Scrub-selected button — both paths hit the same concurrency-limited
-   consume_units/refund_units metering, unmodified) ========== */
+/* ========== SCRUB BATCH — the concurrency-limited consume_units/
+   refund_units metering loop, parameterized only by which items to run.
+   Called from onScrubSelectedClick() below. ========== */
 
-// True while a batch is in flight, so the toggle and the selection buttons
-// can't fire overlapping requests against the same #scrubStatus/#scrubNotice.
+// True while a batch is in flight, so a second click can't fire an
+// overlapping request against the same #scrubStatus/#scrubNotice.
 let scrubBatchRunning = false;
 
 async function runScrubBatch(items) {
@@ -686,51 +685,19 @@ async function runScrubBatch(items) {
   return { scrubbed, failed, blocked };
 }
 
-/* ========== SCRUB TOGGLE (paid tiers) — scrubs every photo ========== */
+/* ========== PER-PHOTO SELECTION (click a tile to select it, tap × to
+   remove it) — the download and Scrub buttons at the top of the panel act on
+   whatever's currently selected. This replaces the previous global "Remove
+   dealer watermarks" toggle and its checkbox-based selection entirely;
+   nothing else in the codebase read the toggle or the checkbox state, so
+   both were free to remove without touching any other flow. ========== */
 
-async function onScrubToggle() {
-  const toggle = $("#scrubToggle");
-  const status = $("#scrubStatus");
-  const items  = Array.from($("#photosGrid").querySelectorAll(".photo-item"));
-
-  if (!toggle.checked) {
-    // Un-scrub: restore every photo to its original URL.
-    items.forEach((item) => {
-      const orig = item.dataset.originalUrl;
-      if (orig) item.querySelector("img").src = orig;
-      item.classList.remove("scrubbed", "scrubbing");
-    });
-    status.hidden = true;
-    hideScrubNotice();
-    return;
-  }
-
-  if (!items.length) { toggle.checked = false; return; }
-
-  toggle.disabled = true;
-  scrubBatchRunning = true;
-  refreshPhotoActionButtons();
-  await runScrubBatch(items);
-  scrubBatchRunning = false;
-  toggle.disabled = false;
-  refreshPhotoActionButtons();
-}
-
-/* ========== PER-PHOTO SELECTION (download raw / scrub just the checked
-   photos) — sits alongside the global toggle above rather than replacing it.
-   The toggle stays the fast "scrub everything, one click" path; checking
-   boxes is for downloading originals or scrubbing a subset. Nothing else in
-   the codebase reads the checkbox state or these two buttons, so this is
-   additive and the toggle's own behavior (including its un-scrub/restore
-   path) is unchanged. ========== */
-
-function getCheckedPhotoItems() {
-  return Array.from($("#photosGrid").querySelectorAll(".photo-item"))
-    .filter((item) => item.querySelector(".photo-checkbox input")?.checked);
+function getSelectedPhotoItems() {
+  return Array.from($("#photosGrid").querySelectorAll(".photo-item.selected"));
 }
 
 function refreshPhotoActionButtons() {
-  const disabled = scrubBatchRunning || getCheckedPhotoItems().length === 0;
+  const disabled = scrubBatchRunning || getSelectedPhotoItems().length === 0;
   const dl = $("#btnDownloadSelected");
   const sc = $("#btnScrubSelected");
   if (dl) dl.disabled = disabled;
@@ -757,13 +724,13 @@ function photoDownloadFilename(src, index) {
   return `marketfill-photo-${index + 1}.${ext}`;
 }
 
-// Downloads exactly what's currently displayed for each checked photo — the
+// Downloads exactly what's currently displayed for each selected photo — the
 // original if untouched, the scrubbed version if that photo was already
 // scrubbed — with no server round-trip and no processing of its own. This is
-// independent of Scrub: the two buttons act on the same checkboxes but never
+// independent of Scrub: the two buttons act on the same selection but never
 // on each other's behalf.
 function onDownloadSelectedClick() {
-  const items = getCheckedPhotoItems();
+  const items = getSelectedPhotoItems();
   if (!items.length) return;
   items.forEach((item, i) => {
     const img = item.querySelector("img");
@@ -776,19 +743,16 @@ function onDownloadSelectedClick() {
   });
 }
 
-// Runs the exact same metered batch as the global toggle, scoped to whatever
-// is currently checked.
+// Runs the exact same metered batch runScrubBatch() runs for any other
+// caller, scoped to whatever is currently selected.
 async function onScrubSelectedClick() {
-  const items = getCheckedPhotoItems();
+  const items = getSelectedPhotoItems();
   if (!items.length) return;
 
-  const toggle = $("#scrubToggle");
-  toggle.disabled = true;
   scrubBatchRunning = true;
   refreshPhotoActionButtons();
   await runScrubBatch(items);
   scrubBatchRunning = false;
-  toggle.disabled = false;
   refreshPhotoActionButtons();
 }
 

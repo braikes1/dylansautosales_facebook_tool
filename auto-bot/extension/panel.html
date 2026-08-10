@@ -169,17 +169,6 @@
                 <span class="section-title">Photos</span>
                 <span id="photosCount" class="photo-badge"></span>
               </div>
-              <div class="scrub-row">
-                <label class="scrub-toggle">
-                  <input type="checkbox" id="scrubToggle" />
-                  <span class="scrub-slider"></span>
-                  <span class="scrub-label">Remove dealer watermarks</span>
-                </label>
-                <span id="scrubStatus" class="scrub-status" hidden></span>
-              </div>
-              <div id="scrubQuota" class="scrub-quota" hidden></div>
-              <div id="scrubNotice" class="scrub-notice" hidden></div>
-              <div id="photosGrid" class="photos-grid"></div>
               <div id="photoActions" class="photo-actions">
                 <button
                   id="btnDownloadSelected"
@@ -193,8 +182,12 @@
                   <span class="sparkle" aria-hidden="true">✨</span>
                   <span>Scrub</span>
                 </button>
+                <span id="scrubStatus" class="scrub-status" hidden></span>
               </div>
-              <p class="photo-hint">Tap a photo to remove it from the listing. Check photos to download or scrub just those.</p>
+              <div id="scrubQuota" class="scrub-quota" hidden></div>
+              <div id="scrubNotice" class="scrub-notice" hidden></div>
+              <div id="photosGrid" class="photos-grid"></div>
+              <p class="photo-hint">Tap a photo to select it. Tap the × to remove it from the listing.</p>
             </div>
 
             <div class="detail-actions">
