@@ -348,7 +348,13 @@
     }
 
     if (!option) {
-      LOG("Vehicle type option 'Other' not found");
+      LOG("Vehicle type option not found for:", targetText, "— falling back to Other");
+      const ownListbox = listboxes[listboxes.length - 1];
+      if (ownListbox) {
+        const opts = Array.from(ownListbox.querySelectorAll('[role="option"]'));
+        option = opts.find((o) => (o.textContent || "").trim().toLowerCase() === "other");
+        if (option) option.click();
+      }
     } else {
       await sleep(200);
     }
