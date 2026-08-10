@@ -303,11 +303,15 @@ function renderPhotos(urls) {
   const scrubStatus = $("#scrubStatus");
   if (scrubToggle) scrubToggle.checked = false;
   if (scrubStatus) scrubStatus.hidden = true;
+  hideScrubNotice();
   const clean = [...new Set(urls.filter((u) => typeof u === "string" && u))];
   clean.forEach((url) => {
     const item = document.createElement("div");
     item.className = "photo-item";
     item.dataset.originalUrl = url; // preserved so scrub can restore the original
+    // One idempotency key per photo, minted up front so every attempt on this
+    // photo carries the same one.
+    item.dataset.scrubRequestId = newRequestId();
     const img = document.createElement("img");
     img.src = url;
     img.alt = "Vehicle photo";
@@ -343,6 +347,9 @@ function openDetailFor(vehicle) {
   };
   switchView("detail");
   renderDetail();
+  // Fire and forget: shows "N scrubs left" before the user reaches for the
+  // toggle, so a batch isn't started blind.
+  refreshUsageStatus();
   chrome.runtime.sendMessage(
     { type: "FETCH_DETAIL_VIA_API", detailUrl: vehicle.detailUrl },
     (resp) => {
@@ -365,7 +372,189 @@ function openDetailFor(vehicle) {
   );
 }
 
-/* ========== SCRUB TOGGLE (Standard tier) ========== */
+/* ========== SCRUB QUOTA + UPSELL ========== */
+
+// Latest known metering position, from GET /usage/status or the `usage` block
+// on a scrub response. Advisory only — the server is always the authority.
+let usageState = null;
+
+function newRequestId() {
+  if (self.crypto && typeof self.crypto.randomUUID === "function") {
+    return self.crypto.randomUUID();
+  }
+  return `mf-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+async function authHeaders() {
+  const { mf_token } = await chrome.storage.local.get("mf_token");
+  return mf_token ? { Authorization: `Bearer ${mf_token}` } : {};
+}
+
+function renderScrubQuota() {
+  const el = $("#scrubQuota");
+  if (!el) return;
+  if (!usageState) { el.hidden = true; return; }
+
+  const limit     = usageState.limit || 0;
+  const remaining = usageState.remaining || 0;
+  const credits   = usageState.credits || 0;
+
+  const bits = [];
+  if (limit) bits.push(`${remaining} of ${limit} scrubs left this period`);
+  if (credits) bits.push(`${credits} credit${credits === 1 ? "" : "s"}`);
+  if (!bits.length) { el.hidden = true; return; }
+
+  el.textContent = bits.join(" · ");
+  el.classList.toggle("low", remaining === 0 && credits === 0);
+  el.hidden = false;
+}
+
+function hideScrubNotice() {
+  const n = $("#scrubNotice");
+  if (!n) return;
+  n.hidden = true;
+  n.textContent = "";
+}
+
+// Built with textContent throughout: every string here originates server-side,
+// and none of it should ever be parsed as markup.
+function showScrubNotice({ title, body, packs = [], neutral = false }) {
+  const n = $("#scrubNotice");
+  if (!n) return;
+  n.className = `scrub-notice${neutral ? " neutral" : ""}`;
+  n.textContent = "";
+
+  const t = document.createElement("div");
+  t.className = "scrub-notice-title";
+  t.textContent = title;
+  n.appendChild(t);
+
+  const b = document.createElement("div");
+  b.className = "scrub-notice-body";
+  b.textContent = body;
+  n.appendChild(b);
+
+  if (packs.length) {
+    const wrap = document.createElement("div");
+    wrap.className = "scrub-packs";
+    packs.forEach((p) => {
+      const btn = document.createElement("button");
+      btn.className = "scrub-pack";
+      // Prices come from the server so the extension never hardcodes one.
+      btn.textContent = `${p.display_name} — ${p.price_display}`;
+      btn.addEventListener("click", () => buyPack(p.id, btn));
+      wrap.appendChild(btn);
+    });
+    n.appendChild(wrap);
+  }
+
+  n.hidden = false;
+}
+
+async function buyPack(packId, btn) {
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Opening…";
+  try {
+    const resp = await fetch(`${API}/billing/create-credit-checkout`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(await authHeaders()) },
+      body: JSON.stringify({ pack_id: packId }),
+    });
+    const data = await resp.json().catch(() => ({}));
+
+    if (resp.ok && data.checkout_url) {
+      chrome.tabs.create({ url: data.checkout_url });
+      btn.textContent = label;
+      btn.disabled = false;
+      return;
+    }
+
+    // Most likely 503: packs still carry placeholder Stripe prices. Say so
+    // rather than leaving a button that silently does nothing.
+    const msg = typeof data.detail === "string"
+      ? data.detail
+      : "Checkout isn't available right now.";
+    const body = $("#scrubNotice .scrub-notice-body");
+    if (body) body.textContent = msg;
+    btn.textContent = label;
+  } catch (e) {
+    console.warn("[scrub] checkout failed", e);
+    const body = $("#scrubNotice .scrub-notice-body");
+    if (body) body.textContent = "Couldn't reach the server to start checkout.";
+    btn.textContent = label;
+    btn.disabled = false;
+  }
+}
+
+// Fold the `usage` block from a 200 into the local view of the position.
+function applyUsageBlock(u) {
+  if (!u) return;
+  usageState = {
+    ...(usageState || {}),
+    limit:     u.allowance_limit     ?? usageState?.limit     ?? 0,
+    remaining: u.allowance_remaining ?? usageState?.remaining ?? 0,
+    credits:   u.credits_balance     ?? usageState?.credits   ?? 0,
+  };
+  renderScrubQuota();
+}
+
+async function refreshUsageStatus() {
+  try {
+    const resp = await fetch(`${API}/usage/status`, { headers: await authHeaders() });
+    if (!resp.ok) return;
+    const b = await resp.json();
+    usageState = {
+      code:      b.code,
+      limit:     b.allowance?.limit ?? 0,
+      remaining: b.allowance?.remaining ?? 0,
+      credits:   b.credits?.balance ?? 0,
+      packs:     b.packs || [],
+    };
+    renderScrubQuota();
+  } catch (e) {
+    // Purely advisory — never block the panel on it.
+    console.warn("[usage] status unavailable", e);
+  }
+}
+
+// Render the server's block payload (§6.2). Branch on `code`, never on the
+// message text.
+function renderScrubBlocked(detail) {
+  const code  = detail.code || "scrub_quota_exhausted";
+  const resets = detail.allowance?.resets_in_days;
+
+  let body = detail.message || "You're out of scrubs for now.";
+  if (code === "scrub_quota_exhausted" && typeof resets === "number") {
+    body += ` Your allowance resets in ${resets} day${resets === 1 ? "" : "s"}.`;
+  }
+
+  showScrubNotice({
+    title: code === "scrub_requires_subscription"
+      ? "Subscription required"
+      : "Out of scrubs",
+    body,
+    // Buying credits can't help someone with no subscription — they couldn't
+    // spend them until they resubscribe.
+    packs: code === "scrub_requires_subscription" ? [] : (detail.packs || []),
+  });
+
+  if (detail.allowance) {
+    usageState = {
+      ...(usageState || {}),
+      limit:     detail.allowance.limit ?? 0,
+      remaining: detail.allowance.remaining ?? 0,
+      // Only overwrite the balance if this payload actually carried one —
+      // otherwise a block that omits credits would erase a known balance.
+      credits:   detail.credits
+        ? (detail.credits.balance ?? 0)
+        : (usageState?.credits ?? 0),
+    };
+    renderScrubQuota();
+  }
+}
+
+/* ========== SCRUB TOGGLE (paid tiers) ========== */
 
 async function onScrubToggle() {
   const toggle = $("#scrubToggle");
@@ -380,47 +569,114 @@ async function onScrubToggle() {
       item.classList.remove("scrubbed", "scrubbing");
     });
     status.hidden = true;
+    hideScrubNotice();
     return;
   }
 
   if (!items.length) { toggle.checked = false; return; }
 
-  const { mf_token } = await chrome.storage.local.get("mf_token");
-  const authHeaders = mf_token ? { Authorization: `Bearer ${mf_token}` } : {};
+  hideScrubNotice();
+  const headers = { "Content-Type": "application/json", ...(await authHeaders()) };
 
   toggle.disabled = true;
   status.hidden = false;
   status.textContent = `Scrubbing ${items.length} photo${items.length > 1 ? "s" : ""}…`;
 
   let done = 0;
+  let scrubbed = 0;
+  let failed = 0;
+  let blocked = null;   // the server's block payload, once one comes back
+
   await runWithConcurrencyLimit(items, SCRUB_CONCURRENCY_LIMIT, async (item) => {
+    // Once the server has refused one photo, the rest of the queue would be
+    // refused too — stop dispatching instead of firing requests we know fail.
+    if (blocked) return;
+
     const url = item.dataset.originalUrl;
     if (!url) return;
+
+    // Stable per photo, so toggling off and on replays the original decision
+    // server-side rather than paying for the same photo twice.
+    if (!item.dataset.scrubRequestId) {
+      item.dataset.scrubRequestId = newRequestId();
+    }
+
     item.classList.add("scrubbing");
     try {
       const resp = await fetch(`${API}/fb/scrub_image`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders },
-        body: JSON.stringify({ image_url: url }),
+        headers,
+        body: JSON.stringify({
+          image_url: url,
+          request_id: item.dataset.scrubRequestId,
+        }),
       });
+
+      if (resp.status === 402) {
+        const body = await resp.json().catch(() => ({}));
+        blocked = (body && body.detail) || { code: "scrub_quota_exhausted" };
+        return;
+      }
+      if (resp.status === 403) {
+        // No subscription means no allowance at all — say zero rather than
+        // leaving a stale limit from a previous session on screen.
+        blocked = {
+          code: "scrub_requires_subscription",
+          message: "An active subscription is required to scrub photos.",
+          allowance: { limit: 0, used: 0, remaining: 0 },
+        };
+        return;
+      }
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
       const data = await resp.json();
+      applyUsageBlock(data.usage);
+
       if (data.scrubbed && data.scrubbed_url) {
         item.querySelector("img").src = data.scrubbed_url;
         item.classList.add("scrubbed");
+        scrubbed++;
+      } else if (data.status === "error") {
+        // The server refunded this one, so a retry has to be a fresh charge
+        // rather than replaying a decision that was already reversed.
+        failed++;
+        item.dataset.scrubRequestId = newRequestId();
       }
+      // status === "no_watermark" is a success: nothing to remove.
     } catch (e) {
+      failed++;
       console.warn("[scrub] failed for", url, e);
     } finally {
       item.classList.remove("scrubbing");
       done++;
-      status.textContent = done < items.length
-        ? `Scrubbing photos… ${done}/${items.length}`
-        : `✓ ${done} processed`;
+      if (!blocked) {
+        status.textContent = done < items.length
+          ? `Scrubbing photos… ${done}/${items.length}`
+          : `✓ ${done} processed`;
+      }
     }
   });
 
   toggle.disabled = false;
+
+  if (blocked) {
+    renderScrubBlocked(blocked);
+    status.textContent = scrubbed
+      ? `${scrubbed} scrubbed, then stopped`
+      : "Stopped";
+  } else if (failed) {
+    showScrubNotice({
+      neutral: true,
+      title: `${failed} photo${failed === 1 ? "" : "s"} couldn't be processed`,
+      body: failed === items.length
+        ? "The server couldn't be reached, or none of these images could be fetched. Your allowance wasn't charged for them."
+        : "Those photos were left as-is and weren't charged. Toggle off and on to try them again.",
+    });
+    status.textContent = `✓ ${scrubbed} scrubbed, ${failed} failed`;
+  }
+
+  // Re-read the authoritative position after the batch.
+  refreshUsageStatus();
 }
 
 /* ========== SEND TO FACEBOOK ========== */
