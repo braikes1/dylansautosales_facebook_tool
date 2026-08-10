@@ -7,8 +7,8 @@
 -- Additive and re-runnable: every object is guarded, so applying this twice is
 -- a no-op. It does not modify or drop anything that exists today.
 --
--- Assumes `users.id` is uuid (the shape documented in CLAUDE.md). If the live
--- table uses a different key type, the two user_id columns below must match it.
+-- `users.id` is uuid (confirmed against the live Supabase table 2026-08-10),
+-- which is what the two user_id foreign keys below are typed against.
 --
 -- No policy lives in here. Allowance size, period boundaries and whether
 -- credits may be spent are all computed in Python and passed in as arguments —

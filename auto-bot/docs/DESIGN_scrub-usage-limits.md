@@ -131,8 +131,16 @@ the period row simply doesn't exist until the first scrub of that period.
 | `pack_id` | text | for purchases |
 | `stripe_event_id` | text | **UNIQUE where not null** — webhook idempotency |
 | `stripe_session_id` | text | |
-| `request_id` | text | **UNIQUE (user_id, request_id) where not null** — client-retry idempotency |
+| `request_id` | text | **UNIQUE (user_id, request_id, reason) where not null** — client-retry idempotency; see note |
+| `decision` | jsonb | the payload returned to the caller, stored verbatim — see §5.1 |
 | `created_at` | timestamptz | |
+
+**Why the unique index includes `reason`.** A refund reverses a consume and reuses that consume's
+`request_id` — that reuse is exactly what makes a refund un-repeatable. A bare
+`UNIQUE (user_id, request_id)` would therefore make refunding impossible: the refund row could
+never be inserted. Including `reason` keeps one row per (request, outcome), so a consume and its
+later refund coexist while a second identical consume or a second identical refund is still
+rejected.
 
 The ledger is the audit truth; `users.scrub_credits_balance` is a denormalized cache of
 `sum(units_delta) where source in ('credits','purchase','grant','adjustment')`. A reconciliation
@@ -186,20 +194,31 @@ consume_units(
 Inside one transaction:
 
 1. `SELECT … FROM users WHERE email = p_email FOR UPDATE` (serializes this user's concurrent scrubs).
-2. If `p_request_id` already in `usage_ledger` for this user → return the **prior** decision
-   verbatim (idempotent retry, no double charge).
+2. If a `reason='consume'` row for `p_request_id` already exists for this user → return that row's
+   stored `decision` verbatim, plus `replayed: true` (idempotent retry, no double charge).
 3. Upsert the `usage_periods` row on `(user_id, feature, period_start)`.
 4. If `units_used + p_units <= p_allowance` → increment `units_used`, insert ledger row
    (`source='allowance'`), return `{granted: true, source: 'allowance', …}`.
 5. Else if `p_allow_credits AND scrub_credits_balance >= p_units` → decrement balance, insert
    ledger row (`source='credits'`), return `{granted: true, source: 'credits', …}`.
-6. Else → **no writes**, return `{granted: false, …}` with both remaining counts.
+6. Else → **no charge and no ledger row**, return `{granted: false, block_reason:
+   'quota_exhausted', …}` with both remaining counts. (Step 3's period row does get created, at
+   `units_used` unchanged; the point is that nothing is *spent*.)
 
-Returns `{granted, source, allowance_limit, allowance_used, allowance_remaining, credits_balance}`.
-One round trip, atomic, and the caller gets everything the 402 body needs without a second query.
+Returns `{granted, source, charged, allowance_limit, allowance_used, allowance_remaining,
+credits_balance, period_start, period_end}`. One round trip, atomic, and the caller gets
+everything the 402 body needs without a second query.
 
-A matching `refund_units(user_id, request_id, reason)` reverses a specific ledger entry (credits
-back to the balance, or `units_used - N`), keyed by `request_id` so it can't double-refund.
+**Why the decision is stored, not recomputed.** Step 2 has to answer a retry with the *same*
+answer the first call gave, but the counts it would recompute have moved on since. So each
+granted consume writes its returned payload into `usage_ledger.decision`, and a replay returns
+that jsonb as-is. Only granted calls are replayable — a blocked call writes no ledger row, so a
+retry is re-evaluated against current state, which is the wanted behavior when the user has since
+bought credits.
+
+A matching `refund_units(email, feature, request_id, reason)` reverses a specific ledger entry
+(credits back to the balance, or `units_used - N` on the period the charge actually landed on),
+keyed by `request_id` so it can't double-refund.
 
 ### 5.2 Request flow for `POST /fb/scrub_image`
 
