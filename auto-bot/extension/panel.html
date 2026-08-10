@@ -180,7 +180,21 @@
               <div id="scrubQuota" class="scrub-quota" hidden></div>
               <div id="scrubNotice" class="scrub-notice" hidden></div>
               <div id="photosGrid" class="photos-grid"></div>
-              <p class="photo-hint">Tap a photo to remove it from the listing.</p>
+              <div id="photoActions" class="photo-actions">
+                <button
+                  id="btnDownloadSelected"
+                  type="button"
+                  class="photo-action-btn icon-only"
+                  disabled
+                  aria-label="Download selected photos"
+                  title="Download selected photos"
+                >⬇</button>
+                <button id="btnScrubSelected" type="button" class="photo-action-btn" disabled>
+                  <span class="sparkle" aria-hidden="true">✨</span>
+                  <span>Scrub</span>
+                </button>
+              </div>
+              <p class="photo-hint">Tap a photo to remove it from the listing. Check photos to download or scrub just those.</p>
             </div>
 
             <div class="detail-actions">

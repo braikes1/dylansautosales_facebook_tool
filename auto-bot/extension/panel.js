@@ -156,6 +156,8 @@ function init() {
   $("#backToList").addEventListener("click", () => switchView("list"));
   $("#btnSendFacebook").addEventListener("click", sendToFacebookFromDetail);
   $("#scrubToggle").addEventListener("change", onScrubToggle);
+  $("#btnDownloadSelected").addEventListener("click", onDownloadSelectedClick);
+  $("#btnScrubSelected").addEventListener("click", onScrubSelectedClick);
   renderList();
   renderDetail();
 }
@@ -316,9 +318,26 @@ function renderPhotos(urls) {
     img.src = url;
     img.alt = "Vehicle photo";
     item.appendChild(img);
+
+    // Selection checkbox for the download/scrub-selected actions below the
+    // grid. Wrapped in its own label so the whole small hitbox is clickable,
+    // and its click is stopped from bubbling to the item's own click-to-remove
+    // handler — the two gestures (tap tile to remove, check box to select)
+    // must not trigger each other.
+    const cbWrap = document.createElement("label");
+    cbWrap.className = "photo-checkbox";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cbWrap.appendChild(cb);
+    cbWrap.addEventListener("click", (e) => e.stopPropagation());
+    cb.addEventListener("change", refreshPhotoActionButtons);
+    item.appendChild(cbWrap);
+
     item.addEventListener("click", () => {
       item.remove();
       updatePhotosCount();
+      // A removed photo may have been checked — the selection count changes.
+      refreshPhotoActionButtons();
     });
     grid.appendChild(item);
   });
@@ -327,6 +346,7 @@ function renderPhotos(urls) {
     count.textContent = n ? `${n} selected` : "No photos";
   }
   updatePhotosCount();
+  refreshPhotoActionButtons();
 }
 
 /* ========== DETAIL FLOW ========== */
@@ -554,31 +574,18 @@ function renderScrubBlocked(detail) {
   }
 }
 
-/* ========== SCRUB TOGGLE (paid tiers) ========== */
+/* ========== SCRUB BATCH (shared by the global toggle and the per-photo
+   Scrub-selected button — both paths hit the same concurrency-limited
+   consume_units/refund_units metering, unmodified) ========== */
 
-async function onScrubToggle() {
-  const toggle = $("#scrubToggle");
-  const status = $("#scrubStatus");
-  const items  = Array.from($("#photosGrid").querySelectorAll(".photo-item"));
+// True while a batch is in flight, so the toggle and the selection buttons
+// can't fire overlapping requests against the same #scrubStatus/#scrubNotice.
+let scrubBatchRunning = false;
 
-  if (!toggle.checked) {
-    // Un-scrub: restore every photo to its original URL.
-    items.forEach((item) => {
-      const orig = item.dataset.originalUrl;
-      if (orig) item.querySelector("img").src = orig;
-      item.classList.remove("scrubbed", "scrubbing");
-    });
-    status.hidden = true;
-    hideScrubNotice();
-    return;
-  }
-
-  if (!items.length) { toggle.checked = false; return; }
-
+async function runScrubBatch(items) {
   hideScrubNotice();
   const headers = { "Content-Type": "application/json", ...(await authHeaders()) };
-
-  toggle.disabled = true;
+  const status = $("#scrubStatus");
   status.hidden = false;
   status.textContent = `Scrubbing ${items.length} photo${items.length > 1 ? "s" : ""}…`;
 
@@ -595,8 +602,9 @@ async function onScrubToggle() {
     const url = item.dataset.originalUrl;
     if (!url) return;
 
-    // Stable per photo, so toggling off and on replays the original decision
-    // server-side rather than paying for the same photo twice.
+    // Stable per photo, so toggling off and on (or re-selecting the same
+    // photo later) replays the original decision server-side rather than
+    // paying for the same photo twice.
     if (!item.dataset.scrubRequestId) {
       item.dataset.scrubRequestId = newRequestId();
     }
@@ -657,8 +665,6 @@ async function onScrubToggle() {
     }
   });
 
-  toggle.disabled = false;
-
   if (blocked) {
     renderScrubBlocked(blocked);
     status.textContent = scrubbed
@@ -677,6 +683,113 @@ async function onScrubToggle() {
 
   // Re-read the authoritative position after the batch.
   refreshUsageStatus();
+  return { scrubbed, failed, blocked };
+}
+
+/* ========== SCRUB TOGGLE (paid tiers) — scrubs every photo ========== */
+
+async function onScrubToggle() {
+  const toggle = $("#scrubToggle");
+  const status = $("#scrubStatus");
+  const items  = Array.from($("#photosGrid").querySelectorAll(".photo-item"));
+
+  if (!toggle.checked) {
+    // Un-scrub: restore every photo to its original URL.
+    items.forEach((item) => {
+      const orig = item.dataset.originalUrl;
+      if (orig) item.querySelector("img").src = orig;
+      item.classList.remove("scrubbed", "scrubbing");
+    });
+    status.hidden = true;
+    hideScrubNotice();
+    return;
+  }
+
+  if (!items.length) { toggle.checked = false; return; }
+
+  toggle.disabled = true;
+  scrubBatchRunning = true;
+  refreshPhotoActionButtons();
+  await runScrubBatch(items);
+  scrubBatchRunning = false;
+  toggle.disabled = false;
+  refreshPhotoActionButtons();
+}
+
+/* ========== PER-PHOTO SELECTION (download raw / scrub just the checked
+   photos) — sits alongside the global toggle above rather than replacing it.
+   The toggle stays the fast "scrub everything, one click" path; checking
+   boxes is for downloading originals or scrubbing a subset. Nothing else in
+   the codebase reads the checkbox state or these two buttons, so this is
+   additive and the toggle's own behavior (including its un-scrub/restore
+   path) is unchanged. ========== */
+
+function getCheckedPhotoItems() {
+  return Array.from($("#photosGrid").querySelectorAll(".photo-item"))
+    .filter((item) => item.querySelector(".photo-checkbox input")?.checked);
+}
+
+function refreshPhotoActionButtons() {
+  const disabled = scrubBatchRunning || getCheckedPhotoItems().length === 0;
+  const dl = $("#btnDownloadSelected");
+  const sc = $("#btnScrubSelected");
+  if (dl) dl.disabled = disabled;
+  if (sc) sc.disabled = disabled;
+}
+
+// Derives a download filename from whatever's currently in img.src — a
+// dealer URL's path, or (post-scrub) a data: URL's declared image type.
+function photoDownloadFilename(src, index) {
+  let ext = "jpg";
+  if (src.startsWith("data:")) {
+    const m = /^data:image\/(\w+)/.exec(src);
+    if (m) ext = m[1] === "jpeg" ? "jpg" : m[1];
+  } else {
+    try {
+      const last = new URL(src, location.href).pathname.split("/").pop() || "";
+      const dot = last.lastIndexOf(".");
+      if (dot > -1) ext = last.slice(dot + 1).toLowerCase() || ext;
+    } catch (e) {
+      // Malformed URL — fall back to the .jpg default rather than failing
+      // the whole download.
+    }
+  }
+  return `marketfill-photo-${index + 1}.${ext}`;
+}
+
+// Downloads exactly what's currently displayed for each checked photo — the
+// original if untouched, the scrubbed version if that photo was already
+// scrubbed — with no server round-trip and no processing of its own. This is
+// independent of Scrub: the two buttons act on the same checkboxes but never
+// on each other's behalf.
+function onDownloadSelectedClick() {
+  const items = getCheckedPhotoItems();
+  if (!items.length) return;
+  items.forEach((item, i) => {
+    const img = item.querySelector("img");
+    if (!img || !img.src) return;
+    chrome.downloads.download({
+      url: img.src,
+      filename: photoDownloadFilename(img.src, i),
+      saveAs: false,
+    });
+  });
+}
+
+// Runs the exact same metered batch as the global toggle, scoped to whatever
+// is currently checked.
+async function onScrubSelectedClick() {
+  const items = getCheckedPhotoItems();
+  if (!items.length) return;
+
+  const toggle = $("#scrubToggle");
+  toggle.disabled = true;
+  scrubBatchRunning = true;
+  refreshPhotoActionButtons();
+  await runScrubBatch(items);
+  scrubBatchRunning = false;
+  toggle.disabled = false;
+  refreshPhotoActionButtons();
 }
 
 /* ========== DEV-ONLY: render scrub states without a live 402/403 ==========
