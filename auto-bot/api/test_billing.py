@@ -148,11 +148,12 @@ class TestWebhook:
         return json.dumps(event).encode()
 
     def test_checkout_completed_upgrades_tier(self):
-        """checkout.session.completed → user tier updated to 'standard', customer_id stored."""
+        """checkout.session.completed (mode=subscription) → tier 'standard', customer_id stored."""
         from api.main import app
         client = TestClient(app)
 
         payload = self._build_event("checkout.session.completed", {
+            "mode": "subscription",
             "client_reference_id": "paiduser@test.com",
             "customer": "cus_test123",
             "subscription": "sub_test123",
@@ -162,6 +163,7 @@ class TestWebhook:
         mock_event = {
             "type": "checkout.session.completed",
             "data": {"object": {
+                "mode": "subscription",
                 "client_reference_id": "paiduser@test.com",
                 "customer": "cus_test123",
                 "subscription": "sub_test123",
@@ -179,8 +181,88 @@ class TestWebhook:
             )
 
         assert resp.status_code == 200
-        # Verify update was called on the users table
+        # Verify update was called on the users table, writing the paid tier.
         mock_sb.table.return_value.update.assert_called()
+        written = mock_sb.table.return_value.update.call_args[0][0]
+        assert written["tier"] == "standard"
+        assert written["stripe_customer_id"] == "cus_test123"
+
+    def test_one_time_payment_does_not_upgrade_tier(self):
+        """
+        checkout.session.completed with mode='payment' (e.g. a scrub credit pack)
+        must NOT grant a subscription tier. Regression test for the bug where this
+        event unconditionally set tier='standard', so any one-time purchase
+        permanently upgraded the buyer.
+        """
+        from api.main import app
+        client = TestClient(app)
+
+        payload = self._build_event("checkout.session.completed", {
+            "mode": "payment",
+            "client_reference_id": "creditbuyer@test.com",
+            "customer": "cus_test999",
+            "metadata": {"kind": "credit_pack", "pack_id": "pack_medium", "units": "200"},
+        })
+        sig = _stripe_sig_header(payload)
+
+        mock_event = {
+            "type": "checkout.session.completed",
+            "data": {"object": {
+                "mode": "payment",
+                "client_reference_id": "creditbuyer@test.com",
+                "customer": "cus_test999",
+                "metadata": {"kind": "credit_pack", "pack_id": "pack_medium", "units": "200"},
+            }}
+        }
+
+        mock_sb = _mock_supabase_user("creditbuyer@test.com", tier="free")
+
+        with patch("api.main.supabase", mock_sb), \
+             patch("api.main.stripe.Webhook.construct_event", return_value=mock_event):
+            resp = client.post(
+                "/billing/webhook",
+                content=payload,
+                headers={"stripe-signature": sig, "content-type": "application/json"}
+            )
+
+        assert resp.status_code == 200
+        # The crux: no write to the users table at all on a one-time payment.
+        mock_sb.table.return_value.update.assert_not_called()
+
+    def test_checkout_completed_without_mode_does_not_upgrade_tier(self):
+        """
+        A checkout.session.completed carrying no recognizable mode fails closed:
+        log and change nothing, rather than defaulting to a tier grant.
+        """
+        from api.main import app
+        client = TestClient(app)
+
+        payload = self._build_event("checkout.session.completed", {
+            "client_reference_id": "ambiguous@test.com",
+            "customer": "cus_test555",
+        })
+        sig = _stripe_sig_header(payload)
+
+        mock_event = {
+            "type": "checkout.session.completed",
+            "data": {"object": {
+                "client_reference_id": "ambiguous@test.com",
+                "customer": "cus_test555",
+            }}
+        }
+
+        mock_sb = _mock_supabase_user("ambiguous@test.com", tier="free")
+
+        with patch("api.main.supabase", mock_sb), \
+             patch("api.main.stripe.Webhook.construct_event", return_value=mock_event):
+            resp = client.post(
+                "/billing/webhook",
+                content=payload,
+                headers={"stripe-signature": sig, "content-type": "application/json"}
+            )
+
+        assert resp.status_code == 200
+        mock_sb.table.return_value.update.assert_not_called()
 
     def test_subscription_deleted_downgrades_tier(self):
         """customer.subscription.deleted → user tier set to 'free'."""

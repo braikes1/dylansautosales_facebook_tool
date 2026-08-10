@@ -734,7 +734,10 @@ async def billing_webhook(request: Request,
     """
     Stripe webhook receiver.
     - Verifies Stripe signature using STRIPE_WEBHOOK_SECRET
-    - checkout.session.completed → set user tier='standard', store stripe_customer_id
+    - checkout.session.completed (mode='subscription') → set user tier='standard',
+      store stripe_customer_id
+    - checkout.session.completed (mode='payment') → one-time purchase; must NOT
+      grant a subscription tier
     - customer.subscription.deleted → find user by stripe_customer_id, set tier='free'
     - Always returns 200 to prevent Stripe retry storms
     """
@@ -751,14 +754,30 @@ async def billing_webhook(request: Request,
     obj = event["data"]["object"]
 
     if event_type == "checkout.session.completed":
-        email = obj["client_reference_id"]
-        customer_id = obj["customer"]
-        if email:
-            supabase.table("users").update({
-                "tier": "standard",
-                "stripe_customer_id": customer_id,
-            }).eq("email", email).execute()
-            print(f"[billing] checkout.session.completed: {email} tier=standard, customer={customer_id}", flush=True)
+        # Branch on session mode BEFORE touching tier. A one-time purchase
+        # (mode='payment', e.g. a scrub credit pack) fires this same event, and
+        # must never confer a subscription tier. Anything that is not an
+        # explicit mode='subscription' fails closed: log, change nothing.
+        mode = obj.get("mode")
+        email = obj.get("client_reference_id")
+        customer_id = obj.get("customer")
+
+        if mode == "subscription":
+            if email:
+                supabase.table("users").update({
+                    "tier": "standard",
+                    "stripe_customer_id": customer_id,
+                }).eq("email", email).execute()
+                print(f"[billing] checkout.session.completed mode=subscription: {email} tier=standard, customer={customer_id}", flush=True)
+            else:
+                print(f"[billing] checkout.session.completed mode=subscription with no client_reference_id, customer={customer_id} — no tier change", flush=True)
+        elif mode == "payment":
+            # One-time purchase. The credit-pack grant path lands with the
+            # usage-limits work (docs/DESIGN_scrub-usage-limits.md §7); until
+            # then this is deliberately a no-op beyond the log line.
+            print(f"[billing] checkout.session.completed mode=payment: {email} — one-time purchase, no tier change", flush=True)
+        else:
+            print(f"[billing] checkout.session.completed unhandled mode={mode!r}: {email} — no tier change", flush=True)
 
     elif event_type == "customer.subscription.deleted":
         customer_id = obj["customer"]
