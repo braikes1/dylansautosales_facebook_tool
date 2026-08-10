@@ -211,6 +211,39 @@ def build_usage_block(decision: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def synthesize_decision(*, allowance: Optional[int], units_used: int,
+                        credits_balance: int, period_start: datetime,
+                        period_end: datetime) -> Dict[str, Any]:
+    """
+    A read-only snapshot in the same shape consume_units returns, so
+    GET /usage/status and the 402 body share one builder — and therefore one
+    parser on each client.
+    """
+    limit = allowance or 0
+    remaining = max(limit - units_used, 0)
+    return {
+        "granted": remaining > 0 or credits_balance > 0,
+        "source": None,
+        "charged": 0,
+        "allowance_limit": limit,
+        "allowance_used": units_used,
+        "allowance_remaining": remaining,
+        "credits_balance": credits_balance,
+        "period_start": _iso(period_start),
+        "period_end": _iso(period_end),
+    }
+
+
+def status_code(*, entitled: bool, allowance_remaining: int,
+                credits_balance: int) -> str:
+    """The `code` clients branch on. Never branch on the message string."""
+    if not entitled:
+        return "scrub_requires_subscription"
+    if allowance_remaining <= 0 and credits_balance <= 0:
+        return "scrub_quota_exhausted"
+    return "ok"
+
+
 def build_block_payload(decision: Dict[str, Any], *,
                         feature: str = "scrub",
                         code: str = "scrub_quota_exhausted",
@@ -237,7 +270,8 @@ def build_block_payload(decision: Dict[str, Any], *,
 
     return {
         "code": code,
-        "message": _block_message(code, limit),
+        "message": _block_message(code, limit, allowance["remaining"],
+                                  decision.get("credits_balance", 0)),
         "feature": feature,
         "cost_per_scrub": usage_config.cost_per_unit(feature),
         "allowance": allowance,
@@ -247,9 +281,15 @@ def build_block_payload(decision: Dict[str, Any], *,
     }
 
 
-def _block_message(code: str, limit: int) -> str:
+def _block_message(code: str, limit: int, remaining: int, credits: int) -> str:
     if code == "scrub_requires_subscription":
         return "An active subscription is required to scrub photos."
     if code == "scrub_disabled":
         return "Photo scrubbing is temporarily unavailable."
+    if code == "ok":
+        if remaining and credits:
+            return f"{remaining} scrubs left this period, plus {credits} credits."
+        if credits:
+            return f"{credits} scrub credits remaining."
+        return f"{remaining} of {limit} scrubs left this period."
     return f"You've used all {limit} scrubs in your current plan period."

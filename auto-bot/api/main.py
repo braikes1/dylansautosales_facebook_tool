@@ -843,6 +843,82 @@ def billing_create_checkout(authorization: Optional[str] = Header(default=None))
     return {"checkout_url": session.url}
 
 
+@app.get("/usage/status")
+def usage_status(authorization: Optional[str] = Header(default=None)):
+    """
+    Current allowance/credit position for the signed-in user (§6.3).
+
+    Returns the same body shape as the 402 block, with `code: "ok"` when
+    healthy, so both clients parse one shape with one component. Deliberately
+    does NOT 403 an unsubscribed user — it returns
+    `code: "scrub_requires_subscription"` along with any retained credit
+    balance, which is what lets the UI explain why a paid-for balance is
+    currently unreachable.
+    """
+    payload = _require_jwt(authorization)
+    email = payload.get("email")
+
+    row = (supabase.table("users")
+           .select("id, tier, current_period_start, current_period_end, "
+                   "billing_anchor_day, scrub_credits_balance, created_at")
+           .eq("email", email).execute())
+    if not row.data:
+        raise HTTPException(status_code=404, detail="User not found.")
+    user = row.data[0]
+
+    tier = user.get("tier") or "free"
+    allowance = usage_config.tier_allowance(tier)
+    credits = user.get("scrub_credits_balance") or 0
+    period_start, period_end = usage.resolve_period(user)
+
+    units_used = _units_used_this_period(user.get("id"), period_start)
+
+    decision = usage.synthesize_decision(
+        allowance=allowance,
+        units_used=units_used,
+        credits_balance=credits,
+        period_start=period_start,
+        period_end=period_end,
+    )
+    code = usage.status_code(
+        entitled=allowance is not None,
+        allowance_remaining=decision["allowance_remaining"],
+        credits_balance=credits,
+    )
+    body = usage.build_block_payload(decision, code=code)
+    body["tier"] = tier
+    body["enforcement_mode"] = usage_config.enforcement_mode()
+    return body
+
+
+def _units_used_this_period(user_id, period_start) -> int:
+    """
+    Units already spent in the open window.
+
+    Reads the latest period row and compares its start to the resolved window
+    rather than filtering on an exact timestamp, because a string-equality
+    match on timestamptz is brittle across serialization formats. A window
+    with no row yet simply has nothing spent in it.
+    """
+    if not user_id:
+        return 0
+    try:
+        result = (supabase.table("usage_periods")
+                  .select("period_start, units_used")
+                  .eq("user_id", user_id).eq("feature", "scrub")
+                  .order("period_start", desc=True).limit(1).execute())
+        if not result.data:
+            return 0
+        latest = result.data[0]
+        latest_start = usage._parse_ts(latest.get("period_start"))
+        if latest_start and latest_start == period_start:
+            return latest.get("units_used") or 0
+        return 0
+    except Exception as e:
+        print(f"[usage] could not read usage_periods: {e}", flush=True)
+        return 0
+
+
 def _unix_to_iso(value) -> Optional[str]:
     """Stripe sends epoch seconds; the users table stores timestamptz."""
     if not isinstance(value, (int, float)) or value <= 0:
@@ -969,9 +1045,7 @@ async def billing_webhook(request: Request,
             else:
                 print(f"[billing] checkout.session.completed mode=subscription with no client_reference_id, customer={customer_id} — no tier change", flush=True)
         elif mode == "payment":
-            # One-time purchase. The credit-pack grant path lands with the
-            # usage-limits work (docs/DESIGN_scrub-usage-limits.md §7); until
-            # then this is deliberately a no-op beyond the log line.
+            # One-time purchase — still no tier change, ever.
             print(f"[billing] checkout.session.completed mode=payment: {email} — one-time purchase, no tier change", flush=True)
         else:
             print(f"[billing] checkout.session.completed unhandled mode={mode!r}: {email} — no tier change", flush=True)
