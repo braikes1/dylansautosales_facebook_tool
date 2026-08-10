@@ -1,0 +1,46 @@
+{
+  "_note": "PLACEHOLDER NUMBERS. cost_per_scrub, monthly_allowance and every credit pack size/price are provisional and pending real figures. enforcement_mode ships as 'shadow' precisely so these can be chosen from observed usage rather than guessed: the full check runs and logs, but nothing is ever blocked. See docs/DESIGN_scrub-usage-limits.md.",
+  "version": 1,
+  "enforcement_mode": "shadow",
+  "features": {
+    "scrub": {
+      "cost_per_scrub": 1,
+      "refund_on_hard_error": true,
+      "refund_on_no_watermark": false,
+      "credits_usable_without_subscription": false,
+      "tiers": {
+        "standard": { "monthly_allowance": 100 },
+        "pro": { "monthly_allowance": 500 }
+      }
+    }
+  },
+  "credit_packs": [
+    {
+      "id": "pack_small",
+      "units": 50,
+      "price_cents": 900,
+      "currency": "usd",
+      "display_name": "50 scrubs",
+      "stripe_price_id": "price_PLACEHOLDER_SMALL",
+      "sort": 1
+    },
+    {
+      "id": "pack_medium",
+      "units": 200,
+      "price_cents": 2900,
+      "currency": "usd",
+      "display_name": "200 scrubs",
+      "stripe_price_id": "price_PLACEHOLDER_MEDIUM",
+      "sort": 2
+    },
+    {
+      "id": "pack_large",
+      "units": 600,
+      "price_cents": 7900,
+      "currency": "usd",
+      "display_name": "600 scrubs",
+      "stripe_price_id": "price_PLACEHOLDER_LARGE",
+      "sort": 3
+    }
+  ]
+}
