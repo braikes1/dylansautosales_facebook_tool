@@ -10,10 +10,21 @@ import json
 import requests
 from typing import List, Optional
 
+import uuid
+from datetime import datetime, timezone
+
 import bcrypt
 import jwt as pyjwt
 from supabase import create_client, Client
 import stripe
+
+# api/ has no __init__.py (see CLAUDE.md), so this module loads two ways: as
+# `api.main` from the repo root (how the tests import it) and as a flat `main`
+# under `uvicorn main:app` from inside api/. Support both.
+try:  # pragma: no cover - import shim
+    from . import usage, usage_config
+except ImportError:  # pragma: no cover - import shim
+    import usage, usage_config  # type: ignore
 
 app = FastAPI()
 
@@ -489,6 +500,11 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
 
 class ScrubPayload(BaseModel):
     image_url: str
+    # Optional client-supplied idempotency key. When a client sends one, a
+    # retry of the same photo replays the original metering decision instead of
+    # charging twice. Absent, the server mints one per request — enough to
+    # refund this attempt, but not to deduplicate across retries.
+    request_id: Optional[str] = None
 
 
 # Edit-capable image model. Verified 2026-07-07 against OpenAI's live docs:
@@ -510,25 +526,115 @@ _SCRUB_PROMPT = (
 @app.post("/fb/scrub_image")
 def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(default=None)):
     """
-    Standard-tier only. Detects dealer watermarks/branding on a vehicle photo
-    (gpt-4o vision, high detail) and, if present, returns a cleaned version
-    (gpt-image-1.5 edit on the ACTUAL image bytes, so the car is preserved).
+    Paid tiers only (any tier with a configured allowance). Detects dealer
+    watermarks/branding on a vehicle photo (gpt-4o vision, high detail) and, if
+    present, returns a cleaned version (gpt-image-1.5 edit on the ACTUAL image
+    bytes, so the car is preserved). Metered per §5.2.
 
-    Returns { scrubbed_url, scrubbed }. `scrubbed_url` is a data: URL because
-    gpt-image models return base64, not a hosted URL. Falls back to the original
-    URL on ANY error so the listing flow never breaks.
+    Returns { scrubbed_url, scrubbed, status, usage }. `scrubbed_url` is a data:
+    URL because gpt-image models return base64, not a hosted URL. Falls back to
+    the original URL on ANY error so the listing flow never breaks.
+
+    `status` is "scrubbed" | "no_watermark" | "error". `scrubbed` alone could
+    not tell a clean photo apart from a failed one, which the meter has to
+    distinguish (a clean photo still paid for the vision call; a failure did
+    not) and which clients need in order to offer a retry.
     """
     payload = _require_jwt(authorization)
 
     # Tier gate — re-read the LIVE tier from Supabase (not the JWT's embedded
     # `tier` claim, which can be stale after a mid-session downgrade), the same
-    # pattern /auth/verify uses. Fail closed: anything but "standard" is denied.
+    # pattern /auth/verify uses.
     email = payload.get("email")
-    row = supabase.table("users").select("tier").eq("email", email).execute()
-    tier = row.data[0]["tier"] if row.data else "free"
-    if tier != "standard":
-        # TODO(pro-tier): when Pro launches, allow e.g. {"standard", "pro"} here.
-        raise HTTPException(status_code=403, detail="Scrub requires a Standard subscription.")
+    row = (supabase.table("users")
+           .select("tier, current_period_start, current_period_end, "
+                   "billing_anchor_day, scrub_credits_balance, created_at")
+           .eq("email", email).execute())
+    user = row.data[0] if row.data else {}
+    tier = user.get("tier") or "free"
+
+    # A tier with no configured allowance carries no entitlement at all: that
+    # covers "free" (which now means no active subscription) and any unknown
+    # value. Driving the gate from config instead of a hardcoded "standard" is
+    # what lets Pro work the day it launches, and keeps the fail-closed
+    # behaviour for everything else.
+    allowance = usage_config.tier_allowance(tier)
+    if allowance is None:
+        raise HTTPException(status_code=403,
+                            detail="Scrub requires an active subscription.")
+
+    # ── Metering (docs/DESIGN_scrub-usage-limits.md §5.2) ────────────────────
+    # Everything here happens BEFORE the first OpenAI call, so a blocked
+    # request costs nothing.
+    request_id = body.request_id or str(uuid.uuid4())
+    decision: Optional[dict] = None
+    charged = False
+
+    if usage_config.enforcement_mode() != "off":
+        try:
+            period_start, period_end = usage.resolve_period(user)
+            decision = usage.consume(
+                supabase, email,
+                units=usage_config.cost_per_unit(),
+                allowance=allowance,
+                period_start=period_start,
+                period_end=period_end,
+                # Anyone reaching this line is past the tier gate and therefore
+                # holds an active paid subscription, which is the condition
+                # under which purchased credits are spendable (§9.1).
+                allow_credits=True,
+                request_id=request_id,
+            )
+            if usage.should_block(decision, email=email):
+                raise HTTPException(status_code=402,
+                                    detail=usage.build_block_payload(decision))
+            charged = bool(decision.get("granted"))
+        except HTTPException:
+            raise
+        except Exception as meter_err:
+            # Fail OPEN. The meter is not worth an outage: if the migration
+            # isn't applied yet, or Supabase is briefly unreachable, scrubbing
+            # keeps working unmetered and the failure is loud in the logs.
+            print(f"[usage] meter unavailable, allowing scrub unmetered: {meter_err}",
+                  flush=True)
+            decision = None
+            charged = False
+
+    refunded = False
+
+    def _refund(reason: str) -> None:
+        """Give the unit back. Never let a refund failure surface to the client."""
+        nonlocal charged, refunded
+        if not charged:
+            return
+        try:
+            usage.refund(supabase, email, request_id=request_id, reason=reason)
+            charged = False
+            refunded = True
+            print(f"[usage] refunded {request_id} ({reason}) for {email}", flush=True)
+        except Exception as refund_err:
+            # The charge stands if the reversal failed. Loud, because it means
+            # a user was billed for work that didn't happen.
+            print(f"[usage] REFUND FAILED {request_id} ({reason}) for {email}: "
+                  f"{refund_err}", flush=True)
+
+    def _respond(scrubbed_url: str, scrubbed: bool, status: str) -> dict:
+        out = {"scrubbed_url": scrubbed_url, "scrubbed": scrubbed, "status": status}
+        if decision:
+            block = usage.build_usage_block(decision)
+            if refunded:
+                # Report the post-refund position, not the charge we just undid.
+                returned = decision.get("charged") or 0
+                block["charged"] = 0
+                block["refunded"] = True
+                if decision.get("source") == "allowance" and \
+                        isinstance(block.get("allowance_remaining"), int):
+                    block["allowance_remaining"] += returned
+                elif decision.get("source") == "credits" and \
+                        isinstance(block.get("credits_balance"), int):
+                    block["credits_balance"] += returned
+            out["usage"] = block
+        return out
 
     import base64
     import io
@@ -563,8 +669,13 @@ def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(defaul
         print(f"[scrub] watermark detected: {answer} for {url}", flush=True)
 
         if "YES" not in answer:
-            # No branding found — nothing to remove, return the original untouched.
-            return {"scrubbed_url": url, "scrubbed": False}
+            # No branding found — nothing to remove, return the original
+            # untouched. The vision call still ran and was billed by OpenAI, so
+            # by default this keeps the charge (§9.2); the config flag exists
+            # in case that is later judged too punitive.
+            if usage_config.refund_on_no_watermark():
+                _refund("refund_no_watermark")
+            return _respond(url, False, "no_watermark")
 
         # Step 2 — REMOVAL (gpt-image-1.5 edit, quality="medium"). Pass the real
         # image bytes so the vehicle/angle/color/trim/background are preserved.
@@ -595,12 +706,16 @@ def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(defaul
         b64 = getattr(d0, "b64_json", None)
         # gpt-image returns base64; surface it as a data URL the panel can render.
         scrubbed_url = f"data:image/png;base64,{b64}" if b64 else getattr(d0, "url", url)
-        return {"scrubbed_url": scrubbed_url, "scrubbed": bool(b64) or scrubbed_url != url}
+        scrubbed = bool(b64) or scrubbed_url != url
+        return _respond(scrubbed_url, scrubbed, "scrubbed" if scrubbed else "no_watermark")
 
     except Exception as e:
         print(f"[scrub] error: {e}", flush=True)
+        # The work didn't happen, so don't charge for it.
+        if usage_config.refund_on_hard_error():
+            _refund("refund_error")
         # Always fall back gracefully — never break the listing flow.
-        return {"scrubbed_url": url, "scrubbed": False}
+        return _respond(url, False, "error")
 
 
 # =========================================================================
@@ -728,6 +843,77 @@ def billing_create_checkout(authorization: Optional[str] = Header(default=None))
     return {"checkout_url": session.url}
 
 
+def _unix_to_iso(value) -> Optional[str]:
+    """Stripe sends epoch seconds; the users table stores timestamptz."""
+    if not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return datetime.fromtimestamp(value, tz=timezone.utc).isoformat()
+
+
+def _subscription_window(sub) -> dict:
+    """
+    Pull the billing window off a Stripe Subscription.
+
+    Recent API versions moved current_period_start/end onto the subscription
+    items, so fall back there before giving up — a missing window is what
+    forces resolve_period() onto its anchor-day fallback.
+    """
+    def _get(obj, key):
+        try:
+            val = obj.get(key)
+        except AttributeError:
+            val = getattr(obj, key, None)
+        return val
+
+    start = _get(sub, "current_period_start")
+    end = _get(sub, "current_period_end")
+
+    if start is None or end is None:
+        items = _get(sub, "items") or {}
+        data = (_get(items, "data") or []) if items else []
+        if data:
+            start = start if start is not None else _get(data[0], "current_period_start")
+            end = end if end is not None else _get(data[0], "current_period_end")
+
+    anchor = _get(sub, "billing_cycle_anchor") or start
+
+    fields = {"stripe_subscription_id": _get(sub, "id")}
+    if _unix_to_iso(start):
+        fields["current_period_start"] = _unix_to_iso(start)
+    if _unix_to_iso(end):
+        fields["current_period_end"] = _unix_to_iso(end)
+    if _unix_to_iso(anchor):
+        fields["billing_anchor_day"] = datetime.fromtimestamp(
+            anchor, tz=timezone.utc).day
+    return fields
+
+
+def _email_for_customer(customer_id: str) -> Optional[str]:
+    if not customer_id:
+        return None
+    result = (supabase.table("users").select("email")
+              .eq("stripe_customer_id", customer_id).execute())
+    return result.data[0]["email"] if result.data else None
+
+
+def _mirror_period(email: str, sub, label: str) -> None:
+    """
+    Mirror a subscription's window onto the user row. Never raises: a webhook
+    that 500s gets retried by Stripe, and a failed mirror is recoverable
+    (resolve_period falls back to the anchor day) whereas a retry storm is not.
+    """
+    try:
+        fields = _subscription_window(sub)
+        if not email or not fields:
+            return
+        supabase.table("users").update(fields).eq("email", email).execute()
+        print(f"[billing] {label}: mirrored window for {email} → "
+              f"{fields.get('current_period_start')}..{fields.get('current_period_end')}",
+              flush=True)
+    except Exception as e:
+        print(f"[billing] {label}: failed to mirror window for {email}: {e}", flush=True)
+
+
 @app.post("/billing/webhook")
 async def billing_webhook(request: Request,
                           stripe_signature: Optional[str] = Header(default=None)):
@@ -769,6 +955,17 @@ async def billing_webhook(request: Request,
                     "stripe_customer_id": customer_id,
                 }).eq("email", email).execute()
                 print(f"[billing] checkout.session.completed mode=subscription: {email} tier=standard, customer={customer_id}", flush=True)
+
+                # Seed the billing window so the first scrub meters against the
+                # real Stripe cycle rather than the anchor-day fallback.
+                sub_id = obj.get("subscription")
+                if sub_id:
+                    try:
+                        sub = stripe.Subscription.retrieve(sub_id)
+                        _mirror_period(email, sub, "checkout.session.completed")
+                    except Exception as e:
+                        print(f"[billing] could not retrieve subscription {sub_id}: {e}",
+                              flush=True)
             else:
                 print(f"[billing] checkout.session.completed mode=subscription with no client_reference_id, customer={customer_id} — no tier change", flush=True)
         elif mode == "payment":
@@ -779,7 +976,33 @@ async def billing_webhook(request: Request,
         else:
             print(f"[billing] checkout.session.completed unhandled mode={mode!r}: {email} — no tier change", flush=True)
 
+    elif event_type == "invoice.paid":
+        # The renewal event, and the primary way the window advances. Without
+        # it a user stays pinned to a stale period until the anchor-day
+        # fallback rolls them forward.
+        customer_id = obj.get("customer")
+        sub_id = obj.get("subscription")
+        email = _email_for_customer(customer_id)
+        if email and sub_id:
+            try:
+                sub = stripe.Subscription.retrieve(sub_id)
+                _mirror_period(email, sub, "invoice.paid")
+            except Exception as e:
+                print(f"[billing] invoice.paid: could not retrieve {sub_id}: {e}",
+                      flush=True)
+
+    elif event_type == "customer.subscription.updated":
+        # Plan changes and prorations move the anchor; the event object IS the
+        # subscription, so no extra retrieve is needed.
+        email = _email_for_customer(obj.get("customer"))
+        if email:
+            _mirror_period(email, obj, "customer.subscription.updated")
+
     elif event_type == "customer.subscription.deleted":
+        # Tier only. scrub_credits_balance is deliberately NOT cleared: credits
+        # were paid for and are non-expiring (§9.1). They simply become
+        # unreachable while unsubscribed, because the tier gate rejects the
+        # request before the meter runs — and are spendable again on re-subscribe.
         customer_id = obj["customer"]
         if customer_id:
             result = supabase.table("users").select("email").eq(
