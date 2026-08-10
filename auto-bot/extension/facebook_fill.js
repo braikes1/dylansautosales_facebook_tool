@@ -182,7 +182,7 @@
     );
 
     const lowerMatch = (txt) =>
-      (txt || "").toLowerCase().includes("Year"); // <-- fix: "year" lower-case
+      (txt || "").toLowerCase().includes("year");
 
     for (const el of candidates) {
       const al = (el.getAttribute("aria-label") || "").toLowerCase();
@@ -200,7 +200,7 @@
       scope.querySelectorAll("label,div,span,strong")
     ).filter((n) => {
       const t = (n.textContent || "").trim().toLowerCase();
-      return t === "year" || t.includes("Year");
+      return t === "year" || t.includes("year");
     });
 
     for (const lab of labels) {
@@ -892,7 +892,9 @@
       const priceInput = findInputByLabels(["price"], composer);
       LOG("Price input:", priceInput);
       if (priceInput) {
-        await typeIntoInput(priceInput, String(listing.Price));
+        const cleanPrice = String(listing.Price).replace(/\$/g, "").replace(/,/g, "").trim();
+        LOG("Price raw:", listing.Price, "-> cleaned:", cleanPrice);
+        await typeIntoInput(priceInput, cleanPrice);
         await sleep(80);
       }
     }
