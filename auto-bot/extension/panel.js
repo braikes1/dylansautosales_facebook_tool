@@ -679,6 +679,70 @@ async function onScrubToggle() {
   refreshUsageStatus();
 }
 
+/* ========== DEV-ONLY: render scrub states without a live 402/403 ==========
+ * Open the side panel's DevTools (right-click the panel → Inspect), then in
+ * the console:
+ *
+ *   __mfDebug.quotaExhausted()   // 402, packs shown, batch-stopped copy
+ *   __mfDebug.noSubscription()   // 403, no packs, "Subscription required"
+ *   __mfDebug.partialFailure()   // neutral "N photos couldn't be processed"
+ *   __mfDebug.quota(42, 100, 3)  // just the quota line: remaining, limit, credits
+ *   __mfDebug.clear()            // hide the notice/quota again
+ *
+ * Renders through the exact same functions the real 402/403/error paths
+ * call — this exercises the rendering, not a parallel copy of it. Does not
+ * touch the network, the server, or enforcement_mode. Safe to leave in.
+ */
+window.__mfDebug = {
+  quotaExhausted() {
+    renderScrubBlocked({
+      code: "scrub_quota_exhausted",
+      message: "You've used all 100 scrubs in your current plan period.",
+      allowance: { limit: 100, used: 100, remaining: 0, resets_in_days: 16 },
+      credits: { balance: 0 },
+      packs: [
+        { id: "pack_small", display_name: "50 scrubs", units: 50,
+          price_cents: 900, currency: "usd", price_display: "$9.00" },
+        { id: "pack_medium", display_name: "200 scrubs", units: 200,
+          price_cents: 2900, currency: "usd", price_display: "$29.00" },
+        { id: "pack_large", display_name: "600 scrubs", units: 600,
+          price_cents: 7900, currency: "usd", price_display: "$79.00" },
+      ],
+      purchase_endpoint: "/billing/create-credit-checkout",
+    });
+  },
+  noSubscription(credits = 40) {
+    renderScrubBlocked({
+      code: "scrub_requires_subscription",
+      message: "An active subscription is required to scrub photos.",
+      allowance: { limit: 0, used: 0, remaining: 0 },
+      credits: { balance: credits },
+      packs: [],
+    });
+  },
+  partialFailure(failed = 2, total = 5) {
+    showScrubNotice({
+      neutral: true,
+      title: `${failed} photo${failed === 1 ? "" : "s"} couldn't be processed`,
+      body: failed === total
+        ? "The server couldn't be reached, or none of these images could be fetched. Your allowance wasn't charged for them."
+        : "Those photos were left as-is and weren't charged. Toggle off and on to try them again.",
+    });
+  },
+  quota(remaining = 42, limit = 100, credits = 0) {
+    applyUsageBlock({
+      allowance_remaining: remaining,
+      allowance_limit: limit,
+      credits_balance: credits,
+    });
+  },
+  clear() {
+    hideScrubNotice();
+    usageState = null;
+    renderScrubQuota();
+  },
+};
+
 /* ========== SEND TO FACEBOOK ========== */
 
 function sendToFacebookFromDetail() {
