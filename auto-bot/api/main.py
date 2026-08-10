@@ -919,6 +919,102 @@ def _units_used_this_period(user_id, period_start) -> int:
         return 0
 
 
+class CreditCheckoutBody(BaseModel):
+    pack_id: str
+
+
+@app.post("/billing/create-credit-checkout")
+def billing_create_credit_checkout(body: CreditCheckoutBody,
+                                   authorization: Optional[str] = Header(default=None)):
+    """
+    One-time Stripe Checkout for a credit pack (§6.3).
+
+    Clients send a pack_id; the server maps it to a Stripe price, so no client
+    hardcodes prices and changing one needs no client release. The unit count
+    is stamped into session metadata at purchase time, so a later config change
+    cannot retroactively alter what a completed purchase granted.
+    """
+    payload = _require_jwt(authorization)
+    email = payload.get("email")
+
+    pack = usage_config.pack_by_id(body.pack_id)
+    if not pack:
+        raise HTTPException(status_code=400, detail="Unknown credit pack.")
+
+    price_id = pack.get("stripe_price_id") or ""
+    if "PLACEHOLDER" in price_id.upper():
+        # The config still carries placeholder prices. Fail with something
+        # legible instead of letting Stripe reject an invented price id.
+        raise HTTPException(
+            status_code=503,
+            detail="Credit packs are not purchasable yet (Stripe prices not configured).")
+
+    session = stripe.checkout.Session.create(
+        mode="payment",
+        payment_method_types=["card"],
+        line_items=[{"price": price_id, "quantity": 1}],
+        customer_email=email,
+        client_reference_id=email,
+        metadata={
+            "kind": "credit_pack",
+            "pack_id": pack["id"],
+            "units": str(pack["units"]),
+        },
+        success_url=f"{_WEBSITE_BASE}/success.html?session_id={{CHECKOUT_SESSION_ID}}",
+        cancel_url=f"{_WEBSITE_BASE}/cancel.html",
+    )
+    return {"checkout_url": session.url}
+
+
+def _grant_credit_pack(obj, event_id: Optional[str], label: str) -> None:
+    """
+    Credit a paid one-time pack purchase. Never raises: the webhook must return
+    200 or Stripe retries, and grant_units is idempotent on the event id so a
+    retry is harmless anyway.
+    """
+    try:
+        meta = obj.get("metadata") or {}
+        email = obj.get("client_reference_id")
+        if not email:
+            print(f"[billing] {label}: credit pack with no client_reference_id", flush=True)
+            return
+
+        # Delayed payment methods complete the session before the money
+        # arrives; the grant waits for checkout.session.async_payment_succeeded.
+        status = obj.get("payment_status")
+        if status and status != "paid":
+            print(f"[billing] {label}: {email} payment_status={status}, deferring grant",
+                  flush=True)
+            return
+
+        units = 0
+        try:
+            units = int(meta.get("units") or 0)
+        except (TypeError, ValueError):
+            units = 0
+        if units <= 0:
+            # Metadata is the source of truth; fall back to config only if the
+            # session predates the stamping or was created out of band.
+            pack = usage_config.pack_by_id(meta.get("pack_id") or "")
+            units = pack["units"] if pack else 0
+        if units <= 0:
+            print(f"[billing] {label}: cannot determine units for {email}, "
+                  f"metadata={meta}", flush=True)
+            return
+
+        result = usage.grant(
+            supabase, email,
+            units=units,
+            pack_id=meta.get("pack_id"),
+            stripe_event_id=event_id,
+            stripe_session_id=obj.get("id"),
+        )
+        print(f"[billing] {label}: credit grant for {email} units={units} → {result}",
+              flush=True)
+    except Exception as e:
+        print(f"[billing] {label}: credit grant FAILED: {e}", flush=True)
+
+
 def _unix_to_iso(value) -> Optional[str]:
     """Stripe sends epoch seconds; the users table stores timestamptz."""
     if not isinstance(value, (int, float)) or value <= 0:
@@ -1047,8 +1143,19 @@ async def billing_webhook(request: Request,
         elif mode == "payment":
             # One-time purchase — still no tier change, ever.
             print(f"[billing] checkout.session.completed mode=payment: {email} — one-time purchase, no tier change", flush=True)
+            if (obj.get("metadata") or {}).get("kind") == "credit_pack":
+                _grant_credit_pack(obj, event.get("id"),
+                                   "checkout.session.completed")
         else:
             print(f"[billing] checkout.session.completed unhandled mode={mode!r}: {email} — no tier change", flush=True)
+
+    elif event_type == "checkout.session.async_payment_succeeded":
+        # Delayed payment methods land here once the money actually clears.
+        # Same grant path; grant_units' event-id idempotency keeps a double
+        # delivery harmless.
+        if (obj.get("metadata") or {}).get("kind") == "credit_pack":
+            _grant_credit_pack(obj, event.get("id"),
+                               "checkout.session.async_payment_succeeded")
 
     elif event_type == "invoice.paid":
         # The renewal event, and the primary way the window advances. Without

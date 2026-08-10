@@ -28,7 +28,8 @@ import pytest
 psycopg2 = pytest.importorskip("psycopg2", reason="psycopg2 not installed")
 
 PG_PORT = 55432
-MIGRATION = Path(__file__).parent / "sql" / "20260810_usage_limits.sql"
+# Applied in filename order, as they are against the live database.
+MIGRATIONS = sorted((Path(__file__).parent / "sql").glob("*.sql"))
 
 
 def _find_pg_bin(name: str):
@@ -155,7 +156,8 @@ def pg_dsn():
         conn.autocommit = True
         with conn.cursor() as cur:
             cur.execute(BOOTSTRAP_USERS)
-            cur.execute(MIGRATION.read_text())
+            for migration in MIGRATIONS:
+                cur.execute(migration.read_text())
             cur.execute(NAIVE_FN)
         conn.close()
 
@@ -380,6 +382,104 @@ class TestConcurrentConsume:
             rows = cur.fetchone()[0]
         print(f"\n  [3 concurrent retries, same request_id] units_used={used} ledger_rows={rows}")
         assert used == 1 and rows == 1
+
+
+GRANT_SQL = "SELECT grant_units(%s,'scrub',%s,%s,%s,%s);"
+
+
+class TestGrant:
+
+    def test_purchase_adds_credits_and_writes_a_ledger_row(self, db):
+        conn, dsn = db
+        _seed(conn, credits=0)
+        with conn.cursor() as cur:
+            cur.execute(GRANT_SQL,
+                        ("racer@test.com", 200, "pack_medium", "evt_1", "cs_1"))
+            out = cur.fetchone()[0]
+            cur.execute("SELECT scrub_credits_balance FROM users;")
+            balance = cur.fetchone()[0]
+            cur.execute("SELECT source, reason, units_delta, pack_id "
+                        "FROM usage_ledger WHERE stripe_event_id='evt_1';")
+            row = cur.fetchone()
+
+        print(f"\n  [grant] {out} balance={balance} ledger={row}")
+        assert out["granted"] is True and out["credits_balance"] == 200
+        assert balance == 200
+        assert row == ("purchase", "pack_purchase", 200, "pack_medium")
+
+    def test_replayed_stripe_event_does_not_double_grant(self, db):
+        """Stripe retries on timeout; Render cold starts make that routine."""
+        conn, dsn = db
+        _seed(conn, credits=0)
+        with conn.cursor() as cur:
+            cur.execute(GRANT_SQL, ("racer@test.com", 50, "pack_small", "evt_dup", "cs_1"))
+            first = cur.fetchone()[0]
+            cur.execute(GRANT_SQL, ("racer@test.com", 50, "pack_small", "evt_dup", "cs_1"))
+            second = cur.fetchone()[0]
+            cur.execute("SELECT scrub_credits_balance FROM users;")
+            balance = cur.fetchone()[0]
+            cur.execute("SELECT count(*) FROM usage_ledger WHERE reason='pack_purchase';")
+            rows = cur.fetchone()[0]
+
+        print(f"\n  [grant replay] first={first['granted']} second={second} "
+              f"balance={balance} ledger_rows={rows}")
+        assert first["granted"] is True
+        assert second["granted"] is False
+        assert second["block_reason"] == "already_granted"
+        assert balance == 50, "credited exactly once"
+        assert rows == 1
+
+    def test_three_concurrent_deliveries_of_one_event_grant_once(self, db):
+        """The real Stripe failure mode: the same event delivered in parallel."""
+        conn, dsn = db
+        _seed(conn, credits=0)
+
+        args = [("racer@test.com", 100, "pack_medium", "evt_race", "cs_race")
+                for _ in range(3)]
+        results = _fire_concurrently(dsn, GRANT_SQL, args, n=3)
+
+        granted = [r for r in results if r.get("granted")]
+        with conn.cursor() as cur:
+            cur.execute("SELECT scrub_credits_balance FROM users;")
+            balance = cur.fetchone()[0]
+            cur.execute("SELECT count(*) FROM usage_ledger WHERE reason='pack_purchase';")
+            rows = cur.fetchone()[0]
+
+        print(f"\n  [grant, 3 concurrent same event] granted={len(granted)}/3 "
+              f"balance={balance} ledger_rows={rows}")
+        assert len(granted) == 1
+        assert balance == 100 and rows == 1
+
+    def test_granted_credits_are_immediately_spendable(self, db):
+        """End to end: purchase then scrub with allowance already exhausted."""
+        conn, dsn = db
+        _seed(conn, credits=0)
+        with conn.cursor() as cur:
+            cur.execute(GRANT_SQL, ("racer@test.com", 2, "pack_small", "evt_2", "cs_2"))
+            cur.execute(CONSUME_SQL,
+                        ("racer@test.com", 1, 0, PERIOD_START, PERIOD_END, True, "spend-1"))
+            spent = cur.fetchone()[0]
+            cur.execute("SELECT scrub_credits_balance FROM users;")
+            balance = cur.fetchone()[0]
+
+        print(f"\n  [grant then spend] source={spent['source']} balance={balance}")
+        assert spent["granted"] is True and spent["source"] == "credits"
+        assert balance == 1
+
+    def test_unknown_user_is_not_granted(self, db):
+        conn, dsn = db
+        with conn.cursor() as cur:
+            cur.execute(GRANT_SQL, ("ghost@test.com", 50, "pack_small", "evt_3", "cs_3"))
+            out = cur.fetchone()[0]
+        assert out["granted"] is False
+        assert out["block_reason"] == "user_not_found"
+
+    def test_non_positive_units_raise(self, db):
+        conn, dsn = db
+        _seed(conn)
+        with pytest.raises(psycopg2.Error):
+            with conn.cursor() as cur:
+                cur.execute(GRANT_SQL, ("racer@test.com", 0, "pack_small", "evt_4", "cs_4"))
 
 
 class TestRefund:

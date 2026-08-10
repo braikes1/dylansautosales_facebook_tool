@@ -165,6 +165,24 @@ def refund(client, email: str, *, request_id: str, reason: str,
     return resp.data or {}
 
 
+def grant(client, email: str, *, units: int, pack_id: Optional[str],
+          stripe_event_id: Optional[str], stripe_session_id: Optional[str],
+          feature: str = "scrub") -> Dict[str, Any]:
+    """
+    Credit a completed one-time purchase. Idempotent on stripe_event_id, so a
+    Stripe retry is a no-op rather than a second grant.
+    """
+    resp = client.rpc("grant_units", {
+        "p_email": email,
+        "p_feature": feature,
+        "p_units": units,
+        "p_pack_id": pack_id,
+        "p_stripe_event_id": stripe_event_id,
+        "p_stripe_session_id": stripe_session_id,
+    }).execute()
+    return resp.data or {}
+
+
 # ── enforcement (§2) ─────────────────────────────────────────────────────────
 
 def should_block(decision: Dict[str, Any], *, email: str,
