@@ -117,9 +117,9 @@ def _post(client, sb, *, vision="YES", edit=_edit_ok, edit_error=None,
 
 class TestTierGate:
 
-    def test_free_tier_is_rejected_before_any_openai_call(self):
+    def test_no_tier_is_rejected_before_any_openai_call(self):
         from api.main import app
-        sb = _supabase(tier="free")
+        sb = _supabase(tier="no_tier")
         oai = MagicMock()
         with patch("api.main.supabase", sb), patch("api.main.client", oai):
             resp = TestClient(app).post("/fb/scrub_image",
@@ -448,4 +448,4 @@ class TestPeriodMirroring:
         assert resp.status_code == 200
         for written in self._written(sb):
             assert "scrub_credits_balance" not in written
-        assert self._written(sb)[0] == {"tier": "free"}
+        assert self._written(sb)[0] == {"tier": "no_tier"}

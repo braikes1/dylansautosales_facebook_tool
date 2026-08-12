@@ -56,7 +56,7 @@ class TestRegister:
         assert "token" in body
         payload = pyjwt.decode(body["token"], "test-secret-for-unit-tests", algorithms=["HS256"])
         assert payload["email"] == "new@test.com"
-        assert payload["tier"] == "free"
+        assert payload["tier"] == "no_tier"
 
     def test_register_duplicate_email_returns_400(self):
         """Existing email → 400 with clear message."""
@@ -161,8 +161,8 @@ class TestVerify:
         from api.main import app
         client = TestClient(app)
 
-        # Token baked with stale tier='free', but DB has tier='standard'
-        token = self._make_token("user@test.com", "free")
+        # Token baked with stale tier='no_tier', but DB has tier='standard'
+        token = self._make_token("user@test.com", "no_tier")
         db_hash = bcrypt.hashpw(b"pass", bcrypt.gensalt()).decode()
         mock_sb = _mock_supabase_existing_user("user@test.com", db_hash, tier="standard")
 
@@ -172,7 +172,7 @@ class TestVerify:
         assert resp.status_code == 200
         body = resp.json()
         assert body["email"] == "user@test.com"
-        # Must return live DB tier ('standard'), NOT the stale JWT tier ('free')
+        # Must return live DB tier ('standard'), NOT the stale JWT tier ('no_tier')
         assert body["tier"] == "standard"
 
     def test_verify_user_not_found_in_db_returns_401(self):

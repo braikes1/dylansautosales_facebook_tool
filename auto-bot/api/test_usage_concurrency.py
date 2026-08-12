@@ -68,7 +68,7 @@ CREATE TABLE users (
   id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   email              text UNIQUE NOT NULL,
   password_hash      text,
-  tier               text NOT NULL DEFAULT 'free',
+  tier               text NOT NULL DEFAULT 'no_tier',
   stripe_customer_id text,
   created_at         timestamptz NOT NULL DEFAULT now()
 );

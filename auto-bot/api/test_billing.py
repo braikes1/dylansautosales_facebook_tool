@@ -43,7 +43,7 @@ def _stripe_sig_header(payload: bytes, secret: str = "whsec_fakesecret") -> str:
     sig = hmac.new(secret.encode(), signed.encode(), hashlib.sha256).hexdigest()
     return f"t={ts},v1={sig}"
 
-def _mock_supabase_user(email: str, tier: str = "free", stripe_customer_id: str = None):
+def _mock_supabase_user(email: str, tier: str = "no_tier", stripe_customer_id: str = None):
     mock = MagicMock()
     user_row = {"email": email, "tier": tier, "stripe_customer_id": stripe_customer_id}
     mock.table.return_value.select.return_value.eq.return_value.execute.return_value.data = [user_row]
@@ -170,7 +170,7 @@ class TestWebhook:
             }}
         }
 
-        mock_sb = _mock_supabase_user("paiduser@test.com", tier="free")
+        mock_sb = _mock_supabase_user("paiduser@test.com", tier="no_tier")
 
         with patch("api.main.supabase", mock_sb), \
              patch("api.main.stripe.Webhook.construct_event", return_value=mock_event):
@@ -215,7 +215,7 @@ class TestWebhook:
             }}
         }
 
-        mock_sb = _mock_supabase_user("creditbuyer@test.com", tier="free")
+        mock_sb = _mock_supabase_user("creditbuyer@test.com", tier="no_tier")
 
         with patch("api.main.supabase", mock_sb), \
              patch("api.main.stripe.Webhook.construct_event", return_value=mock_event):
@@ -251,7 +251,7 @@ class TestWebhook:
             }}
         }
 
-        mock_sb = _mock_supabase_user("ambiguous@test.com", tier="free")
+        mock_sb = _mock_supabase_user("ambiguous@test.com", tier="no_tier")
 
         with patch("api.main.supabase", mock_sb), \
              patch("api.main.stripe.Webhook.construct_event", return_value=mock_event):
@@ -265,7 +265,7 @@ class TestWebhook:
         mock_sb.table.return_value.update.assert_not_called()
 
     def test_subscription_deleted_downgrades_tier(self):
-        """customer.subscription.deleted → user tier set to 'free'."""
+        """customer.subscription.deleted → user tier set to 'no_tier'."""
         from api.main import app
         client = TestClient(app)
 

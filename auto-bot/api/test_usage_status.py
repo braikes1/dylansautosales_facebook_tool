@@ -119,7 +119,7 @@ class TestUsageStatus:
         The UI has to explain why a paid-for balance is unreachable, so this
         returns the coded shape rather than an error.
         """
-        sb = _supabase(_user(tier="free", credits=40))
+        sb = _supabase(_user(tier="no_tier", credits=40))
         resp = _get_status(sb)
 
         assert resp.status_code == 200

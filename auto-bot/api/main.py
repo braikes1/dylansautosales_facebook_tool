@@ -551,11 +551,11 @@ def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(defaul
                    "billing_anchor_day, scrub_credits_balance, created_at")
            .eq("email", email).execute())
     user = row.data[0] if row.data else {}
-    tier = user.get("tier") or "free"
+    tier = user.get("tier") or "no_tier"
 
     # A tier with no configured allowance carries no entitlement at all: that
-    # covers "free" (which now means no active subscription) and any unknown
-    # value. Driving the gate from config instead of a hardcoded "standard" is
+    # covers "no_tier" (the value meaning no active subscription) and any
+    # unknown value. Driving the gate from config instead of a hardcoded "standard" is
     # what lets Pro work the day it launches, and keeps the fail-closed
     # behaviour for everything else.
     allowance = usage_config.tier_allowance(tier)
@@ -737,7 +737,7 @@ def auth_register(body: AuthBody):
     """
     Register a new user.
     - Hashes password with bcrypt
-    - Inserts into Supabase 'users' table (email, password_hash, tier='free')
+    - Inserts into Supabase 'users' table (email, password_hash, tier='no_tier')
     - Returns a signed JWT on success
     - Returns 400 if the email is already registered
     """
@@ -753,10 +753,10 @@ def auth_register(body: AuthBody):
     supabase.table("users").insert({
         "email": body.email,
         "password_hash": password_hash,
-        "tier": "free",
+        "tier": "no_tier",
     }).execute()
 
-    token = _issue_jwt(body.email, "free")
+    token = _issue_jwt(body.email, "no_tier")
     return {"token": token}
 
 
@@ -866,7 +866,7 @@ def usage_status(authorization: Optional[str] = Header(default=None)):
         raise HTTPException(status_code=404, detail="User not found.")
     user = row.data[0]
 
-    tier = user.get("tier") or "free"
+    tier = user.get("tier") or "no_tier"
     allowance = usage_config.tier_allowance(tier)
     credits = user.get("scrub_credits_balance") or 0
     period_start, period_end = usage.resolve_period(user)
@@ -1096,7 +1096,7 @@ async def billing_webhook(request: Request,
       store stripe_customer_id
     - checkout.session.completed (mode='payment') → one-time purchase; must NOT
       grant a subscription tier
-    - customer.subscription.deleted → find user by stripe_customer_id, set tier='free'
+    - customer.subscription.deleted → find user by stripe_customer_id, set tier='no_tier'
     - Always returns 200 to prevent Stripe retry storms
     """
     body = await request.body()
@@ -1191,10 +1191,10 @@ async def billing_webhook(request: Request,
             ).execute()
             if result.data:
                 email = result.data[0]["email"]
-                supabase.table("users").update({"tier": "free"}).eq(
+                supabase.table("users").update({"tier": "no_tier"}).eq(
                     "email", email
                 ).execute()
-                print(f"[billing] subscription.deleted: {email} → tier=free", flush=True)
+                print(f"[billing] subscription.deleted: {email} → tier=no_tier", flush=True)
 
     return {"received": True}
 
