@@ -169,7 +169,7 @@
       border: 1.5px solid var(--green-bd);
       color: var(--green);
     }
-    .plan-badge.free {
+    .plan-badge.no-tier {
       background: var(--gray-5);
       border: 1.5px solid var(--gray-4);
       color: var(--gray-1);
@@ -559,9 +559,9 @@
         extensionCard.style.display = '';   // show extension CTA
       } else {
         planDisplay.innerHTML =
-          `<span class="plan-badge free">
+          `<span class="plan-badge no-tier">
              <span class="plan-badge-dot" aria-hidden="true"></span>
-             Free &mdash; No active subscription
+             No active subscription
            </span>`;
         subscribeWrap.style.display = '';    // show Subscribe button
         manageCard.style.display    = 'none'; // hide Manage card
