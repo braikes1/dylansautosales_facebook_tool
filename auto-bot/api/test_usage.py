@@ -64,7 +64,8 @@ class TestConfig:
         'entitled but out of allowance, may fall through to credits'. Conflating
         them would hand a cancelled account a credit-spending path.
         """
-        assert usage_config.tier_allowance("free") is None
+        assert usage_config.tier_allowance("no_tier") is None
+        assert usage_config.tier_allowance("free") is None   # legacy spelling
         assert usage_config.tier_allowance("") is None
         assert usage_config.tier_allowance(None) is None
         assert usage_config.tier_allowance("enterprise") is None
@@ -124,11 +125,34 @@ class TestConfigValidation:
         with pytest.raises(usage_config.UsageConfigError, match="enforcement_mode"):
             self._load(cfg, tmp_path)
 
-    def test_rejects_a_free_tier(self, tmp_path):
-        """Product decision §9.3: a 'free' entitlement must not be definable."""
+    def test_rejects_a_no_tier_entitlement(self, tmp_path):
+        """Product decision §9.3: a 'no_tier' entitlement must not be definable."""
+        cfg = self._base()
+        cfg["features"]["scrub"]["tiers"]["no_tier"] = {"monthly_allowance": 5}
+        with pytest.raises(usage_config.UsageConfigError, match="no_tier"):
+            self._load(cfg, tmp_path)
+
+    def test_rejects_the_legacy_free_tier(self, tmp_path):
+        """
+        'free' was renamed to 'no_tier', but the guard must keep rejecting the
+        old spelling. tier_allowance() would honour a 'free' key if the
+        validator let one through, which is exactly the entitlement §9.3 says
+        cannot exist — renaming the guard instead of widening it would have
+        silently halved its coverage.
+        """
         cfg = self._base()
         cfg["features"]["scrub"]["tiers"]["free"] = {"monthly_allowance": 5}
         with pytest.raises(usage_config.UsageConfigError, match="free"):
+            self._load(cfg, tmp_path)
+
+    def test_reserved_tier_check_is_case_and_space_insensitive(self, tmp_path):
+        """
+        The check normalizes keys the way tier_allowance() resolves them, so a
+        cosmetically different spelling cannot smuggle the entitlement in.
+        """
+        cfg = self._base()
+        cfg["features"]["scrub"]["tiers"][" No_Tier "] = {"monthly_allowance": 5}
+        with pytest.raises(usage_config.UsageConfigError, match="no_tier"):
             self._load(cfg, tmp_path)
 
     def test_rejects_non_positive_cost(self, tmp_path):

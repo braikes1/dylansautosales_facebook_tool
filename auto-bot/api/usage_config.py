@@ -61,6 +61,11 @@ def _validate(raw: Dict[str, Any]) -> Dict[str, Any]:
         tiers = feat.get("tiers")
         _require(isinstance(tiers, dict) and tiers,
                  f"features.{fname}.tiers must be a non-empty object")
+        # tier_allowance() resolves a tier by (tier or "").strip().lower(), so
+        # normalize the keys the same way before checking reserved names —
+        # otherwise a "  No_Tier " key slips past a bare `in` test.
+        normalized = {str(t).strip().lower() for t in tiers}
+
         for tname, tier in tiers.items():
             allowance = (tier or {}).get("monthly_allowance")
             _require(isinstance(allowance, int) and not isinstance(allowance, bool)
@@ -68,12 +73,20 @@ def _validate(raw: Dict[str, Any]) -> Dict[str, Any]:
                      f"features.{fname}.tiers.{tname}.monthly_allowance must be "
                      f"a non-negative int, got {allowance!r}")
 
-        # There is no free tier (§9.3). A "free" key would mean an entitlement
-        # that product has said does not exist, so reject it rather than
-        # silently honouring it.
-        _require("free" not in tiers,
-                 f"features.{fname}.tiers must not define a 'free' tier — "
-                 f"'free' means no active subscription and carries no allowance")
+        # There is no unsubscribed tier (§9.3). A key naming the
+        # no-subscription state would mean an entitlement that product has said
+        # does not exist, so reject it rather than silently honouring it.
+        #
+        # Both spellings are rejected: "no_tier" is the current value and
+        # "free" is the legacy one it replaced. Keeping the legacy name barred
+        # matters because the guard's whole job is to make the entitlement
+        # undefinable — dropping the old string would quietly halve its
+        # coverage, and tier_allowance() would happily honour a "free" key.
+        for reserved in ("no_tier", "free"):
+            _require(reserved not in normalized,
+                     f"features.{fname}.tiers must not define a "
+                     f"{reserved!r} tier — it means no active subscription "
+                     f"and carries no allowance")
 
     packs = raw.get("credit_packs", [])
     _require(isinstance(packs, list), "credit_packs must be a list")
