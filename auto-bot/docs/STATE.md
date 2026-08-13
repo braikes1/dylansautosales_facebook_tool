@@ -20,10 +20,14 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `website/account.html` — post-sign-in account view (hard auth redirect to `login.html` if no token).
   "Chrome Extension" card (`#extensionCard`) is visible only for `tier === 'standard'` and now links to the
   published Chrome Web Store listing (`#extensionBtn`, opens in a new tab). Previously a `href="#"` placeholder.
-  Fixed in commit `e936664`; that commit sat unpushed for a while so the live site kept serving the old
-  `href="#"` version even though local code was correct — pushed to `origin/main` on 2026-07-13. If a future
-  "the code is right but it's not working live" report comes up, check `git log origin/main -1` vs local HEAD
-  before assuming a code bug — `postbot-website` (Render static site) only redeploys off pushed commits.
+  Fixed in commit `e936664` and pushed to `origin/main` on 2026-07-13 — but **as of 2026-08-13 that fix is
+  still not live**: `postbot-website` serves an `#extensionBtn` with no `target="_blank"`, and privacy.html
+  still reads "free or standard". Auto-deploy is deliberately disabled on both Render services (deploys are
+  manual). A manual deploy on 2026-08-13 refreshed the site's `last-modified` to that day yet still produced
+  pre-July-13 content, so `postbot-website` appears to build from a branch or pinned commit other than `main`.
+  **Open bug — the marketing/account site is serving ~7-week-old copy.** When something looks right locally but
+  wrong live, check the deployed content directly (not just `git log origin/main`), since a green manual deploy
+  is not evidence the right commit shipped.
 - `website/success.html` — post-checkout landing page. Has its own `#extensionBtn` with the same unwired
   `href="#"` placeholder, but the button is **not** gated by auth state at all (renders regardless of token
   presence) — fixing it the same way would either leave it visible to signed-out visitors or require adding
@@ -151,9 +155,10 @@ catch anything the old code wrote in the interim. The rename is behaviourally in
 the config, so `'free'` and `'no_tier'` both resolve to "no entitlement" and are correctly *blocked*,
 never wrongly granted), but sweeping after the deploy is what makes the data converge.
 
-Status: **code committed but NOT yet pushed; migration NOT yet applied to the live DB.** As of this
-writing production still has 11 users at `tier='free'`, 4 at `'standard'`, and the column default is
-still `'free'::text`. `usage_periods` is empty, so the `tier_snapshot` rewrite is a no-op today.
+Status: **done and live (2026-08-13).** Pushed (`0490455`), API manually deployed, migration applied,
+sweep re-run clean. Production now reads 11 users at `tier='no_tier'`, 4 at `'standard'`, column
+default `'no_tier'::text`; `usage_periods` is empty so the `tier_snapshot` rewrite was a no-op.
+The re-run swept 0 rows, which also confirms the deployed API is not writing `'free'`.
 See `SESSION_LOGS/2026-08-13_tier-rename-no-tier.md`.
 
 ## Supabase

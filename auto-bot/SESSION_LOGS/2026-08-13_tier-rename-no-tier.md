@@ -16,25 +16,39 @@ accident. Renamed to `"no_tier"` across backend, DB, and user-facing copy.
 4. `f3a01ca` — migration `api/sql/20260811_rename_free_tier_to_no_tier.sql`.
 5. (this one) — docs: `STATE.md`, `ENDPOINT_CONTRACT.md`, `DESIGN_scrub-usage-limits.md`, `CLAUDE.md`.
 
-## Deploy state — READ BEFORE ASSUMING THIS IS DONE
+## Deploy state — COMPLETE
 
-At the end of this session:
+Sequence actually executed, in order:
 
-- All five commits are **local only — `main` is ahead of `origin/main` and nothing is pushed.**
-- The migration has **not** been applied. Live DB verified: 11 users `tier='free'`, 4 `'standard'`,
-  column default still `'free'::text`, `usage_periods` empty.
+1. Pushed `999479f..0490455` to `origin/main`.
+2. Auto-deploy turned out to be **deliberately disabled on both Render services** — deploys are manual.
+   Owner manually deployed `dylansautosales-facebook-tool` (API) and `postbot-website`.
+3. Verified the API is running the new code before touching the DB. `/health` is a static
+   `{"status":"ok"}` and carries no version, so the probe used was **`GET /openapi.json`**: FastAPI
+   publishes endpoint docstrings as OpenAPI descriptions, and commit `40cee30` changed the
+   `/auth/register` docstring to say `tier='no_tier'`. The live schema returned `no_tier` —
+   definitive, and non-invasive (no test user created in production). **Reuse this probe** for
+   "is the deployed API actually the new code" questions.
+4. Applied the migration, then re-ran it as the sweep. Sweep swept 0 users and 0 periods — clean
+   no-op, which also confirms the deployed API is not writing `'free'`.
 
-Correct order when resuming: **push (deploys the API via Render) → run the migration → re-run the
-migration as a sweep.** The rename is behaviourally inert in either order — every tier gate is a
-positive allowlist, so a row still saying `'free'` is correctly blocked, never wrongly granted — but
-sweeping after the deploy is what converges the data.
+Final production state: 11 users `no_tier`, 4 `standard`, `users.tier` default `'no_tier'::text`,
+`usage_periods` empty.
 
-Note `STATE.md` already records a prior instance of exactly this failure mode: commit `e936664` sat
-unpushed and the live site kept serving stale code. Check `git log origin/main -1` vs local HEAD
-before diagnosing "the code is right but it's not working live".
+## `postbot-website` is serving ~7-week-old content — OPEN BUG
 
-**Pushing `main` also ships three unrelated panel commits** (`0a99737`, `f95fad2`, `dc2f2a5` —
-photo-selection UI work). That is a side effect of the branch state, not of this rename.
+Unrelated to this rename, found while verifying the deploy. The static site does **not** have the
+`target="_blank"` fix from `e936664` (pushed 2026-07-13), and still shows "free or standard" on
+privacy.html. The 2026-08-13 manual deploy refreshed `last-modified` to that day but still produced
+pre-July-13 content, and a cache-busted request returned `cf-cache-status: MISS`, so this is not CDN
+staleness. Most likely `postbot-website` builds from a branch or pinned commit other than `main`;
+worth checking the service's branch setting and its `rootDir` (`render.yaml` sets
+`staticPublishPath: website`, but the repo keeps the site at `auto-bot/website/`, and the repo root
+contains only `auto-bot/`).
+
+Consequence for this rename: **commit 3's copy change is committed and pushed but not live.** The
+backend, the DB, and the guard are all live and correct — the stale copy is cosmetic only and has no
+effect on tier enforcement, which is entirely server-side.
 
 ## Flagged, deliberately left out of scope
 
