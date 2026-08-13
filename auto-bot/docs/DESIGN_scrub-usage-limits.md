@@ -79,8 +79,7 @@ production table row does not.
 usage data accumulate against candidate limits before any customer gets a 402 — the right way to
 pick numbers that "aren't finalized yet".
 
-Unknown or absent tier (including `"free"`, which now means *no active subscription* rather than
-a real entitlement) → **no access**: the existing tier gate rejects the request before the meter is
+Unknown or absent tier (including `"no_tier"`, the value meaning *no active subscription*) → **no access**: the existing tier gate rejects the request before the meter is
 consulted. There is no zero-allowance path to fall through to. Log the unknown tier string.
 
 ---
@@ -367,7 +366,7 @@ first; the `UNIQUE(stripe_event_id)` constraint makes a Stripe retry a no-op rat
 grant. Stripe retries aggressively and Render free-tier cold starts cause timeouts, so this is a
 when-not-if.
 
-Also: `customer.subscription.deleted` sets tier=free today. It must **not** zero credits — they're
+Also: `customer.subscription.deleted` sets tier=no_tier today. It must **not** zero credits — they're
 purchased and non-expiring, and they survive to be spent if the user re-subscribes (§9.1). While
 the subscription is gone the balance is simply unreachable, because the tier gate rejects the
 request before the meter runs (§9.3).
@@ -405,8 +404,8 @@ Decided 2026-08-10. These are no longer open; the sections above reflect them.
    `refund_on_no_watermark: false`. Hard errors (image fetch failed, OpenAI threw) still refund —
    that's `refund_on_hard_error: true` and is a separate case.
 
-3. **There is no free tier.** Both scrape and scrub require an active paid subscription. `"free"`
-   persists only as the DB value meaning *no active subscription*; it carries no allowance and no
+3. **There is no free tier.** Both scrape and scrub require an active paid subscription. `"no_tier"`
+   is the DB value meaning *no active subscription*; it carries no allowance and no
    entitlement, and there is no zero-allowance path to design around. Unknown/absent tier → 403 at
    the existing gate, before any metering.
 

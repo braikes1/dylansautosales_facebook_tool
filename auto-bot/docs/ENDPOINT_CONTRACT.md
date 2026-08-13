@@ -81,7 +81,7 @@ def auth_login(body: AuthBody):
   ```json
   {"token": "eyJhbGciOi..."}
   ```
-  Decoded payload: `{"email": "<user's email>", "tier": "free" | "standard"}`.
+  Decoded payload: `{"email": "<user's email>", "tier": "no_tier" | "standard"}`.
 - **Errors**:
   | Status | Body | Cause |
   |---|---|---|
@@ -102,15 +102,15 @@ def auth_register(body: AuthBody):
     supabase.table("users").insert({
         "email": body.email,
         "password_hash": password_hash,
-        "tier": "free",
+        "tier": "no_tier",
     }).execute()
 
-    token = _issue_jwt(body.email, "free")
+    token = _issue_jwt(body.email, "no_tier")
     return {"token": token}
 ```
-(`api/main.py:498-523`)
+(`api/main.py:735-760`)
 
-- Same request shape as login. Success (200): `{"token": "..."}`, tier always `"free"` at creation.
+- Same request shape as login. Success (200): `{"token": "..."}`, tier always `"no_tier"` at creation.
 - Error: **400** `{"detail": "An account with that email already exists."}` if the email is taken.
 
 ---
@@ -142,17 +142,17 @@ def auth_verify(authorization: Optional[str] = Header(default=None)):
     user = result.data[0]
     return {"email": user["email"], "tier": user["tier"]}
 ```
-(`api/main.py:546-568`)
+(`api/main.py:783-805`)
 
 - **Auth header**: `Authorization: Bearer <jwt>`, required.
 - **Request body**: none (GET).
 - **Success (200)**:
   ```json
-  {"email": "user@example.com", "tier": "free"}
+  {"email": "user@example.com", "tier": "no_tier"}
   ```
   or `"tier": "standard"`. This is a **live** Supabase read, not the JWT's embedded claim — confirmed
   by `api/test_auth.py::TestVerify::test_verify_valid_token_returns_live_tier_from_db`, which asserts
-  a token baked with `tier=free` still returns `tier=standard` when the DB row has been upgraded.
+  a token baked with `tier=no_tier` still returns `tier=standard` when the DB row has been upgraded.
 - **Errors**:
   | Status | Body | Cause |
   |---|---|---|
@@ -316,10 +316,18 @@ def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(defaul
     payload = _require_jwt(authorization)
 
     email = payload.get("email")
-    row = supabase.table("users").select("tier").eq("email", email).execute()
-    tier = row.data[0]["tier"] if row.data else "free"
-    if tier != "standard":
-        raise HTTPException(status_code=403, detail="Scrub requires a Standard subscription.")
+    row = (supabase.table("users")
+           .select("tier, current_period_start, current_period_end, "
+                   "billing_anchor_day, scrub_credits_balance, created_at")
+           .eq("email", email).execute())
+    user = row.data[0] if row.data else {}
+    tier = user.get("tier") or "no_tier"
+
+    # A tier with no configured allowance carries no entitlement at all.
+    allowance = usage_config.tier_allowance(tier)
+    if allowance is None:
+        raise HTTPException(status_code=403,
+                            detail="Scrub requires an active subscription.")
 
     import base64, io
     url = body.image_url
@@ -398,7 +406,7 @@ def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(defaul
   | Status | Body | Cause |
   |---|---|---|
   | 401 | standard JWT error shapes | missing/invalid token |
-  | 403 | `{"detail": "Scrub requires a Standard subscription."}` | live tier from Supabase isn't `"standard"` (includes `"free"` and any row lookup miss, which defaults to `"free"`) |
+  | 403 | `{"detail": "Scrub requires an active subscription."}` | the live tier from Supabase has no allowance configured in `usage_limits.json` — covers `"no_tier"`, any unknown value, and a row-lookup miss (which defaults to `"no_tier"`) |
   | 422 | FastAPI validation shape | `image_url` missing |
 
 ---

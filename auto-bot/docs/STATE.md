@@ -1,4 +1,4 @@
-# AutoBot — Project State as of July 30, 2026
+# AutoBot — Project State as of August 13, 2026
 
 Note: task instructions in this repo have referenced a `PROJECT_BRIEF.md` file, but no such file exists
 anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the actual running log per
@@ -121,10 +121,47 @@ mid-batch failure both confirmed. **Not yet verified against a live Chrome side 
 tab** (no live Standard-tier session available in this environment) — flagged as a follow-up in
 the session log.
 
+## Tier value renamed `free` → `no_tier` (2026-08-13)
+
+There is no free tier (`docs/DESIGN_scrub-usage-limits.md` §9.3), so `"free"` named an entitlement
+that does not exist. The value meaning *no active paid subscription* is now `"no_tier"` across the
+backend, the DB, and user-facing copy.
+
+- **Backend** — `api/main.py` writes `"no_tier"` at `/auth/register`, on
+  `customer.subscription.deleted`, and as the row-lookup-miss fallback in the scrub gate and
+  `/usage/status`. Tests updated to match.
+- **Config guard** — `api/usage_config.py` rejects a `tiers` key named *either* `no_tier` or `free`,
+  compared after `.strip().lower()` normalization so `"  No_Tier "` cannot slip past. Both spellings
+  stay barred deliberately: `tier_allowance()` resolves tiers by normalized key, so a `"free"` key
+  would otherwise be honoured as a real allowance. One test per spelling, plus a case/space test.
+- **Copy** — `website/account.html` shows "No active subscription" (CSS class `.plan-badge.no-tier`);
+  `website/privacy.html` describes the tier as "(none or standard)".
+- **Migration** — `api/sql/20260811_rename_free_tier_to_no_tier.sql`. Re-runnable by construction.
+  It does three things: updates existing `users.tier` rows, **resets the column default**
+  (`ALTER TABLE users ALTER COLUMN tier SET DEFAULT 'no_tier'` — the default lives in the schema, not
+  the repo, so grep cannot find it; leaving it would let `'free'` back in on any INSERT that omits
+  `tier`), and rewrites `usage_periods.tier_snapshot`.
+  It deliberately does **not** add a CHECK constraint barring `'free'`: during the deploy window the
+  old webhook code can still write it, and a CHECK would turn a harmless, still-blocked write into a
+  webhook 500 and a Stripe retry storm.
+
+**Ordering — deploy the API first, then run the migration**, then re-run the migration as a sweep to
+catch anything the old code wrote in the interim. The rename is behaviourally inert in either order
+(every tier gate is a positive allowlist — `tier_allowance()` returns `None` for any tier absent from
+the config, so `'free'` and `'no_tier'` both resolve to "no entitlement" and are correctly *blocked*,
+never wrongly granted), but sweeping after the deploy is what makes the data converge.
+
+Status: **code committed but NOT yet pushed; migration NOT yet applied to the live DB.** As of this
+writing production still has 11 users at `tier='free'`, 4 at `'standard'`, and the column default is
+still `'free'::text`. `usage_periods` is empty, so the `tier_snapshot` rewrite is a no-op today.
+See `SESSION_LOGS/2026-08-13_tier-rename-no-tier.md`.
+
 ## Supabase
 
 Custom `users` table (NOT Supabase Auth):
 - id, email, password_hash, tier, stripe_customer_id, created_at
+- `tier` is `'standard'` or `'no_tier'` (was `'free'` — see the rename section above). Column default
+  is set by the rename migration; until that migration runs, the live default is still `'free'`.
 
 ## Render env vars required (web service)
 

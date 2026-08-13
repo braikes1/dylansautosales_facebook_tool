@@ -103,9 +103,10 @@ currently present at repo root — recreate it if rebuilding the desktop distrib
   (`{email, tier}` signed with `JWT_SECRET`), no server-side session store or refresh tokens.
 - `extension/panel.js` gates the entire scraper UI behind login: on side-panel load it checks
   `chrome.storage.local` for a saved token, calls `/auth/verify`, and only calls `init()` (the scraper UI) if
-  `tier === "standard"`. Free-tier/no-subscription users see a "no subscription" view instead.
+  `tier === "standard"`. Users without an active subscription (`tier === "no_tier"`) see a "no subscription"
+  view instead.
 - Stripe is subscription-mode Checkout; tier flips happen only via the `/billing/webhook` handler
-  (`checkout.session.completed` → tier=standard, `customer.subscription.deleted` → tier=free), keyed by
+  (`checkout.session.completed` → tier=standard, `customer.subscription.deleted` → tier=no_tier), keyed by
   `stripe_customer_id`, not polled from the extension.
 
 ### Extraction result shape
