@@ -67,8 +67,9 @@ second sentinel, a live Arrigo VDP, so DealerInspire-platform coverage isn't los
 Taverna is on Dealer.com. Holman remains the canary, unchanged. All three pass consistently;
 see `SESSION_LOGS/2026-07-30_2213_vin-mismatch-explicit.md` addendum for verify output. Note:
 these are live third-party dealer URLs and can go stale again (vehicle sold, site
-redesign) — re-run `python api/regression_test.py` periodically and re-harvest sentinel URLs
-if it starts failing.
+redesign) — re-harvest sentinel URLs if they start failing. **Superseded 2026-08-14**: the
+sentinel URLs now live in `api/live_smoke.py` and `regression_test.py` is deleted; see the
+test-rewrite section at the end of this file.
 
 ## `/fb/scrape_url` now returns the full photo gallery on Dealer.com VDPs (2026-07-31)
 
@@ -101,8 +102,10 @@ Known follow-ups:
   `2HGFE2F26TH600118`, page now serves `2HGFE2F51TH607925`) while `regression_test.py` reports PASS,
   because the harness takes `vehicles[0]` and has no VIN check. Confirmed pre-existing at `9c67790`,
   unrelated to this fix. Re-harvest the URL; consider porting the VIN-match into the harness.
-- `regression_test.py` duplicates `scrape_url`'s logic and does **not** exercise this fix; harness and
-  endpoint now disagree on both VIN handling and photo sourcing.
+- ~~`regression_test.py` duplicates `scrape_url`'s logic and does **not** exercise this fix; harness and
+  endpoint now disagree on both VIN handling and photo sourcing.~~ **Resolved 2026-08-14** — the harness is
+  deleted and `api/test_scrape_endpoints.py` covers both the VIN match/mismatch and the wisVehicle gallery
+  through the real endpoint.
 - DealerInspire photo counts are still LLM-sourced and unstable (10–26 on one unchanged Arrigo page).
 - `rawHtml` raises the FireCrawl response to ~860 KB–1.5 MB per VDP (from ~30 KB); no timeouts seen at
   the existing 60 s budget.
@@ -185,3 +188,43 @@ Sandbox mode. Price ID: `price_1TlzXPRvbsBXVbcqerMgexrZ`
 2. `feature/auth-gate` — login screen in extension, JWT stored, validated before scrape
 3. Tier check in scraper — paid=full, unpaid=blocked
 4. Distribution — WordPress landing page, Chrome Web Store submission
+
+## Scrape-endpoint tests rewritten (2026-08-14)
+
+`api/regression_test.py` is **deleted**. It never called `api/main.py` — it re-declared `_FC_SCHEMA`,
+`_FC_KEY_MAP` and `_strip_body_type_suffix` and ran its own copy of `scrape_url` against FireCrawl, so it
+could not observe a regression in the endpoint. The two open follow-ups above say as much: it reported PASS
+on the Holman URL that 404s through the real endpoint (its copy took `vehicles[0]` and had no VIN check),
+and it never exercised the Dealer.com gallery fix. It also had no assertions and always exited 0, and it
+matched pytest's `*_test.py` collection pattern, so a bare `pytest api/` fired real billed FireCrawl calls.
+
+Replaced by two files with clearly separate jobs:
+
+- **`api/test_scrape_endpoints.py`** — 47 tests, in-process, free, ~1.3s. Drives the real app through
+  `TestClient` with only FireCrawl (`api.main.requests`) and OpenAI (`api.main.client`) mocked, following the
+  convention already used by `test_scrub_metering.py`. Covers, as the endpoint's own code: JWT gating on both
+  scrape endpoints (and that a rejected request never reaches the paid API), VIN-from-URL matching, the
+  VIN-mismatch 404, client-VIN precedence, the no-VIN `vehicles[0]` fallback, FireCrawl 502/404 paths, the
+  full Title-Case field contract, body-type suffix stripping, the Fuel Type default, wisVehicle gallery
+  extraction incl. proximity-window and dedupe behavior, `/fb/extract_html`'s JSON-from-prose parsing, its
+  degrade-don't-500 failure path, and the image-selection caps. Brings `pytest api/` from 137 to 184 tests.
+- **`api/live_smoke.py`** — the live checks, run **manually**, costs one FireCrawl scrape per run. Health, a
+  real login + `/auth/verify` against the real user table, the auth gate (free), and one billed dealer scrape.
+  Exits non-zero on failure. Named to match neither pytest collection pattern so it cannot be picked up by an
+  automated run. Needs `SMOKE_EMAIL`/`SMOKE_PASSWORD`; honors `SMOKE_API_BASE`.
+
+The in-process suite was verified by mutation, not just by passing: 15 deliberate breaks in `main.py` (drop
+the VIN-mismatch 404, drop the suffix strip, stop requesting `rawHtml`, remove either auth gate, drop the Fuel
+Type default, drop the URL filter, turn the graceful LLM-failure path into a 500, widen the proximity window,
+raise the 60/8 caps, drop the gallery dedupe, soften the no-vehicles 404, match VINs on a prefix) were each
+caught by a named failing test. Two of the fifteen initially survived and exposed real gaps in the tests — no
+near-miss VIN fixture, and a stray-gallery fixture placed where the proximity guard rejects it regardless of
+window size — both since covered.
+
+Known follow-ups:
+- **The Holman canary URL is still stale** (unchanged from the 2026-07-31 note; not re-harvested here). It is
+  kept in `live_smoke.py` flagged `known_stale`, and Taverna is the default target so a smoke run isn't
+  failed by it. Re-harvest a live Holman VDP.
+- `api/test_scrape.py` is a leftover of the same kind — duplicated scraper logic, real FireCrawl calls under
+  `__main__`. It defines no tests so pytest collects nothing from it; left in place, but it has no remaining
+  purpose that `live_smoke.py` doesn't serve.

@@ -36,20 +36,35 @@ Tests live in `api/` but **must be run from the repo root**, not from inside `ap
 `api/__init__.py` or `conftest.py`).
 
 ```bash
-python -m pytest api/test_auth.py -v      # auth endpoints (register/login/verify), fully mocked Supabase
-python -m pytest api/test_billing.py -v   # Stripe checkout/webhook/portal, mocked Stripe + Supabase
+python -m pytest api/ -v                            # everything mocked — free, ~40s, run constantly
+python -m pytest api/test_scrape_endpoints.py -v    # /fb/scrape_url + /fb/extract_html
+python -m pytest api/test_auth.py -v                # auth endpoints (register/login/verify)
+python -m pytest api/test_billing.py -v             # Stripe checkout/webhook/portal
 ```
 
-`test_auth.py` and `test_billing.py` set dummy env vars (`os.environ.setdefault(...)`) before importing the app,
-so they run without real credentials.
+Every `test_*.py` sets dummy env vars (`os.environ.setdefault(...)`) before importing the app, so they run
+without real credentials. The established pattern throughout is: run the real app via `TestClient(app)` and
+mock only the paid third parties at the module attribute — `patch("api.main.supabase", ...)`,
+`patch("api.main.client", ...)` for OpenAI, `patch("api.main.requests", ...)` for FireCrawl,
+`patch("api.main.stripe...")`. **Follow it rather than reimplementing endpoint logic in a test** — that is what
+the deleted `regression_test.py` did, and it reported PASS while the endpoint it claimed to cover was
+returning 404 (see `docs/STATE.md`).
 
-`test_scrape.py` and `regression_test.py` are **not** mocked unit tests — they hit real dealer URLs (and
-`regression_test.py` hits FireCrawl) and are meant to be run manually against production/live sites when
-touching scraper logic:
+`api/live_smoke.py` is the one thing that talks to the outside world. It is **not** collected by pytest (its
+name matches neither `test_*.py` nor `*_test.py`, deliberately) and it **costs real money** — one FireCrawl
+scrape per run. Run it by hand after a deploy or to re-validate the sentinel dealer URLs, never on every change:
 
 ```bash
-python api/regression_test.py   # canary/sentinel dealer pages, checks make/model extraction survives changes
+python api/live_smoke.py --list             # show sentinel targets
+python api/live_smoke.py                    # health + real login + 1 billed dealer scrape
 ```
+
+It needs `SMOKE_EMAIL` / `SMOKE_PASSWORD` (a real `tier=standard` account) in `api/.env` or the environment,
+and honors `SMOKE_API_BASE` to point at something other than production.
+
+`test_scrape.py` is a leftover standalone script in the same mold as the old `regression_test.py` — it
+duplicates scraper logic and hits FireCrawl from `__main__`. It defines no tests, so pytest collects nothing
+from it; prefer `test_scrape_endpoints.py` and `live_smoke.py`.
 
 ## Building the desktop app
 
