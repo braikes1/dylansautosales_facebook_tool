@@ -268,8 +268,15 @@ class TestScrapeUrlUpstreamFailures:
 
     def test_firecrawl_is_asked_for_rawhtml_markdown_and_extract(self, client):
         """rawHtml is what the Dealer.com gallery fix reads; dropping it from the
-        request would silently regress photo counts back to the LLM subset."""
-        r, reqs = _scrape(client, _fc_response(raw_html=_wis_html()))
+        request would silently regress photo counts back to the LLM subset.
+
+        The key is pinned here rather than left to the module-level setdefault:
+        test_scrape.py sorts earlier and calls load_dotenv(api/.env) at import,
+        so by collection time os.environ already holds the developer's REAL
+        FireCrawl key. Asserting against it would make this test order-dependent
+        and would print a live credential into the failure diff."""
+        with patch.dict(os.environ, {"FIRECRAWL_API_KEY": "fc-fake-key"}):
+            r, reqs = _scrape(client, _fc_response(raw_html=_wis_html()))
         assert r.status_code == 200
         sent = reqs.post.call_args.kwargs["json"]
         assert set(sent["formats"]) == {"markdown", "rawHtml", "extract"}
