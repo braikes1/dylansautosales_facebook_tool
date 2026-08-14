@@ -1,0 +1,585 @@
+# api/test_scrape_endpoints.py
+#
+# In-process regression suite for the two scrape endpoints, /fb/scrape_url and
+# /fb/extract_html. These run the REAL app from api/main.py through TestClient —
+# routing, auth, VIN matching, key mapping and gallery extraction are all the
+# endpoint's own code, never a copy of it. Only the paid third-party calls are
+# mocked (FireCrawl via api.main.requests, OpenAI via api.main.client), so this
+# suite is free and fast and is meant to be run on every change.
+#
+# This replaces the old regression_test.py, which duplicated scrape_url's logic
+# instead of calling it and therefore could not catch a regression in it (see
+# docs/STATE.md — it reported PASS on a URL that 404s through the real endpoint).
+# Live dealer-site coverage now lives in api/live_smoke.py, which costs real
+# money and is run manually.
+#
+# Run: python -m pytest api/test_scrape_endpoints.py -v   (from the repo ROOT)
+
+import os
+
+os.environ.setdefault("SUPABASE_URL", "https://fake.supabase.co")
+os.environ.setdefault("SUPABASE_SERVICE_KEY", "fake-service-key")
+os.environ.setdefault("JWT_SECRET", "test-secret-32-chars-long-padded!!")
+os.environ.setdefault("OPENAI_API_KEY", "fake-openai-key")
+os.environ.setdefault("STRIPE_SECRET_KEY", "sk_test_fakekey")
+os.environ.setdefault("STRIPE_WEBHOOK_SECRET", "whsec_fakesecret")
+os.environ.setdefault("FIRECRAWL_API_KEY", "fc-fake-key")
+
+import json
+from unittest.mock import MagicMock, patch
+
+import jwt as pyjwt
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture
+def client():
+    from api.main import app
+    return TestClient(app)
+
+
+def _auth(email="user@test.com", tier="standard"):
+    token = pyjwt.encode({"email": email, "tier": tier},
+                         os.environ["JWT_SECRET"], algorithm="HS256")
+    return {"Authorization": f"Bearer {token}"}
+
+
+# -- FireCrawl doubles -------------------------------------------------------
+
+# A DealerInspire-style VDP URL: the VIN sits in the slug, so scrape_url can
+# parse it out and must match on it. Mirrors the Holman canary shape.
+VIN_URL = ("https://www.holmanhonda.com/inventory/"
+           "new-2026-honda-civic-sedan-lx-fwd-4d-sedan-2hgfe2f26th600118/")
+VIN_IN_URL = "2HGFE2F26TH600118"
+
+# A Dealer.com-style VDP URL: opaque hash id, no VIN anywhere in the path.
+# Mirrors the Taverna sentinel shape.
+HASH_URL = ("https://www.tavernachryslerdodgejeepramfiat.com/used/Chrysler/"
+            "2019-Chrysler-Pacifica-a3b2a805ac184121ce021fae2884b994.htm")
+
+
+def _vehicle(vin=VIN_IN_URL, **over):
+    v = {
+        "year": "2026", "make": "Honda", "model": "Civic Sedan",
+        "trim": "LX FWD", "price": "$26,045", "mileage": "12 miles",
+        "vin": vin, "exterior_color": "Meteorite Gray Metallic",
+        "interior_color": "Black", "description": "A sharp commuter sedan.",
+        "images": ["https://cdn.example/car1.jpg", "https://cdn.example/car2.jpg"],
+        "condition": "New", "body_type": "Sedan", "fuel_type": "Gasoline",
+    }
+    v.update(over)
+    return v
+
+
+def _fc_response(vehicles=None, raw_html="", ok=True, status=200,
+                 text="", payload=None):
+    """Stand-in for the requests.Response FireCrawl hands back."""
+    resp = MagicMock()
+    resp.ok = ok
+    resp.status_code = status
+    resp.text = text
+    if payload is None:
+        payload = {"data": {"markdown": "# vehicle",
+                            "rawHtml": raw_html,
+                            "extract": {"vehicles": vehicles
+                                        if vehicles is not None else [_vehicle()]}}}
+    resp.json.return_value = payload
+    return resp
+
+
+def _scrape(client, fc_resp, *, url=VIN_URL, vin=None, headers=None):
+    """POST /fb/scrape_url with FireCrawl stubbed. Returns (response, requests_mock)."""
+    reqs = MagicMock()
+    reqs.post.return_value = fc_resp
+    body = {"url": url}
+    if vin is not None:
+        body["vin"] = vin
+    with patch("api.main.requests", reqs):
+        r = client.post("/fb/scrape_url", json=body,
+                        headers=_auth() if headers is None else headers)
+    return r, reqs
+
+
+def _wis_html(n=33, host="pictures.dealer.com"):
+    """The Dealer.com photo blob that _extract_dealercom_gallery reads out of rawHtml."""
+    imgs = [{"alt": "photo %d" % i, "id": str(i), "provider": "dealer",
+             "title": "", "uri": "https://%s/v2/full/%d.jpg" % (host, i)}
+            for i in range(n)]
+    return ('<script>window.DDC={"wisVehicle":{"images":'
+            + json.dumps(imgs) + ',"vin":"X"}};</script>')
+
+
+# -- OpenAI doubles (for /fb/extract_html) ------------------------------------
+
+def _chat(content):
+    resp = MagicMock()
+    resp.choices = [MagicMock(message=MagicMock(content=content))]
+    return resp
+
+
+FIELDS_JSON = json.dumps({
+    "Mileage": "54,233 miles", "VIN": VIN_IN_URL, "Year": "2019",
+    "Make": "Chrysler", "Model": "Pacifica", "Price": "$21,998",
+    "Interior Color": "Black", "Exterior Color": "Billet Silver",
+    "Body Type": "Van", "Description": "A roomy family hauler.",
+})
+
+
+def _extract(client, *, fields=FIELDS_JSON, images_out=None,
+             fields_error=None, images_error=None,
+             candidates=None, headers=None):
+    """POST /fb/extract_html with both LLM calls stubbed."""
+    oai = MagicMock()
+    calls = []
+
+    def _create(**kw):
+        calls.append(kw)
+        # First call is the fields prompt, second is the image-picker prompt.
+        if len(calls) == 1:
+            if fields_error:
+                raise fields_error
+            return _chat(fields)
+        if images_error:
+            raise images_error
+        return _chat(json.dumps({"images": images_out or []}))
+
+    oai.chat.completions.create.side_effect = _create
+
+    body = {"url": HASH_URL,
+            "html": "<html><body><h1>2019 Chrysler Pacifica</h1></body></html>"}
+    if candidates is not None:
+        body["images"] = candidates
+
+    with patch("api.main.client", oai):
+        r = client.post("/fb/extract_html", json=body,
+                        headers=_auth() if headers is None else headers)
+    return r, calls
+
+
+# ---------------------------------------------------------------------------
+# /fb/scrape_url — auth
+# ---------------------------------------------------------------------------
+
+class TestScrapeUrlAuth:
+
+    def test_no_auth_header_is_401_and_never_calls_firecrawl(self, client):
+        reqs = MagicMock()
+        with patch("api.main.requests", reqs):
+            r = client.post("/fb/scrape_url", json={"url": VIN_URL})
+        assert r.status_code == 401
+        reqs.post.assert_not_called()
+
+    def test_garbage_token_is_401_and_never_calls_firecrawl(self, client):
+        reqs = MagicMock()
+        with patch("api.main.requests", reqs):
+            r = client.post("/fb/scrape_url", json={"url": VIN_URL},
+                            headers={"Authorization": "Bearer not-a-jwt"})
+        assert r.status_code == 401
+        reqs.post.assert_not_called()
+
+    def test_token_signed_with_wrong_secret_is_401(self, client):
+        bad = pyjwt.encode({"email": "u@test.com", "tier": "standard"},
+                           "some-other-secret", algorithm="HS256")
+        reqs = MagicMock()
+        with patch("api.main.requests", reqs):
+            r = client.post("/fb/scrape_url", json={"url": VIN_URL},
+                            headers={"Authorization": "Bearer " + bad})
+        assert r.status_code == 401
+        reqs.post.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# /fb/scrape_url — VIN matching (the fix regression_test.py could not exercise)
+# ---------------------------------------------------------------------------
+
+class TestScrapeUrlVinMatching:
+
+    def test_vin_in_url_picks_the_matching_vehicle_not_the_first(self, client):
+        """The VIN parsed out of the URL must select the vehicle, even when
+        FireCrawl returns a different one first."""
+        other = _vehicle(vin="1HGCM82633A004352", make="Toyota", model="Camry")
+        r, _ = _scrape(client, _fc_response([other, _vehicle()]))
+        assert r.status_code == 200
+        assert r.json()["VIN"] == VIN_IN_URL
+        assert r.json()["Make"] == "Honda"
+
+    def test_vin_mismatch_is_404_naming_the_expected_vin(self, client):
+        """A sold/expired listing serving a different vehicle must error loudly
+        rather than silently returning vehicles[0].
+
+        The mismatching VIN here is the real one observed on the stale Holman
+        canary (docs/STATE.md): same model year and plant, different serial, so
+        it shares the first 7 characters with the expected VIN. Comparison has
+        to be over the whole 17 — a prefix match would call this a hit."""
+        stale = _vehicle(vin="2HGFE2F51TH607925", model="Civic Sedan")
+        r, _ = _scrape(client, _fc_response([stale]))
+        assert r.status_code == 404
+        assert VIN_IN_URL in r.json()["detail"]
+
+    def test_a_vin_differing_only_in_the_last_character_is_a_mismatch(self, client):
+        near_miss = VIN_IN_URL[:-1] + ("9" if VIN_IN_URL[-1] != "9" else "1")
+        r, _ = _scrape(client, _fc_response([_vehicle(vin=near_miss)]))
+        assert r.status_code == 404
+
+    def test_client_supplied_vin_wins_over_the_url_vin(self, client):
+        wanted = "1HGCM82633A004352"
+        r, _ = _scrape(client,
+                       _fc_response([_vehicle(), _vehicle(vin=wanted, make="Acura")]),
+                       vin=wanted)
+        assert r.status_code == 200
+        assert r.json()["VIN"] == wanted
+        assert r.json()["Make"] == "Acura"
+
+    def test_client_supplied_vin_is_matched_case_insensitively(self, client):
+        r, _ = _scrape(client, _fc_response([_vehicle(vin=VIN_IN_URL)]),
+                       vin=VIN_IN_URL.lower())
+        assert r.status_code == 200
+        assert r.json()["VIN"] == VIN_IN_URL
+
+    def test_url_without_a_vin_falls_back_to_first_vehicle(self, client):
+        """Dealer.com URLs carry an opaque hash, not a VIN — that is not an
+        error, and the pre-existing vehicles[0] behavior must be preserved."""
+        first = _vehicle(vin="3C4NJDBN2TT198610", make="Chrysler", model="Pacifica")
+        r, _ = _scrape(client, _fc_response([first, _vehicle()]), url=HASH_URL)
+        assert r.status_code == 200
+        assert r.json()["Make"] == "Chrysler"
+
+
+# ---------------------------------------------------------------------------
+# /fb/scrape_url — upstream failures
+# ---------------------------------------------------------------------------
+
+class TestScrapeUrlUpstreamFailures:
+
+    def test_firecrawl_http_error_becomes_502(self, client):
+        r, _ = _scrape(client, _fc_response(ok=False, status=429, text="rate limited"))
+        assert r.status_code == 502
+        assert "429" in r.json()["detail"]
+
+    def test_missing_extract_key_becomes_502(self, client):
+        r, _ = _scrape(client, _fc_response(payload={"data": {"markdown": "x"}}))
+        assert r.status_code == 502
+
+    def test_empty_vehicles_list_becomes_404(self, client):
+        r, _ = _scrape(client, _fc_response([]))
+        assert r.status_code == 404
+        assert "no vehicles" in r.json()["detail"].lower()
+
+    def test_firecrawl_is_asked_for_rawhtml_markdown_and_extract(self, client):
+        """rawHtml is what the Dealer.com gallery fix reads; dropping it from the
+        request would silently regress photo counts back to the LLM subset."""
+        r, reqs = _scrape(client, _fc_response(raw_html=_wis_html()))
+        assert r.status_code == 200
+        sent = reqs.post.call_args.kwargs["json"]
+        assert set(sent["formats"]) == {"markdown", "rawHtml", "extract"}
+        assert sent["url"] == VIN_URL
+        assert "vehicles" in sent["extract"]["schema"]["properties"]
+        hdrs = reqs.post.call_args.kwargs["headers"]
+        assert hdrs["Authorization"] == "Bearer fc-fake-key"
+
+
+# ---------------------------------------------------------------------------
+# /fb/scrape_url — field mapping
+# ---------------------------------------------------------------------------
+
+# The contract panel.js and facebook_fill.js consume (CLAUDE.md: both endpoints
+# return the same Title-Case dict).
+EXPECTED_KEYS = {
+    "Mileage", "VIN", "Year", "Make", "Model", "Price", "Interior Color",
+    "Exterior Color", "Body Type", "Description", "Condition", "Fuel Type",
+    "images",
+}
+
+
+class TestScrapeUrlFieldMapping:
+
+    def test_returns_the_full_title_case_contract(self, client):
+        r, _ = _scrape(client, _fc_response())
+        assert r.status_code == 200
+        assert set(r.json().keys()) == EXPECTED_KEYS
+
+    def test_lowercase_firecrawl_keys_are_mapped_to_title_case(self, client):
+        r, _ = _scrape(client, _fc_response())
+        body = r.json()
+        assert body["Exterior Color"] == "Meteorite Gray Metallic"
+        assert body["Interior Color"] == "Black"
+        assert body["Body Type"] == "Sedan"
+        assert body["Price"] == "$26,045"
+        assert body["Condition"] == "New"
+
+    def test_body_type_suffix_is_stripped_from_model(self, client):
+        """'Civic Sedan' -> 'Civic'; Facebook's Model field rejects the suffix."""
+        r, _ = _scrape(client, _fc_response())
+        assert r.json()["Model"] == "Civic"
+
+    def test_suffix_stripping_leaves_a_clean_model_alone(self, client):
+        r, _ = _scrape(client, _fc_response([_vehicle(model="4Runner")]))
+        assert r.json()["Model"] == "4Runner"
+
+    def test_blank_fuel_type_defaults_to_gasoline(self, client):
+        r, _ = _scrape(client, _fc_response([_vehicle(fuel_type="")]))
+        assert r.json()["Fuel Type"] == "Gasoline"
+
+    def test_explicit_fuel_type_is_preserved(self, client):
+        r, _ = _scrape(client, _fc_response([_vehicle(fuel_type="Electric")]))
+        assert r.json()["Fuel Type"] == "Electric"
+
+    def test_missing_fields_become_empty_strings_not_null(self, client):
+        v = _vehicle()
+        del v["interior_color"]
+        v["description"] = None
+        r, _ = _scrape(client, _fc_response([v]))
+        body = r.json()
+        assert body["Interior Color"] == ""
+        assert body["Description"] == ""
+
+    def test_whitespace_is_stripped_from_values(self, client):
+        r, _ = _scrape(client, _fc_response([_vehicle(price="  $26,045  ")]))
+        assert r.json()["Price"] == "$26,045"
+
+
+# ---------------------------------------------------------------------------
+# /fb/scrape_url — Dealer.com gallery extraction
+# ---------------------------------------------------------------------------
+
+class TestScrapeUrlGallery:
+
+    def test_wisvehicle_blob_supplies_the_full_gallery(self, client):
+        """The embedded blob has all 33 photos; the LLM only saw 2. The blob wins."""
+        r, _ = _scrape(client, _fc_response(raw_html=_wis_html(33)), url=HASH_URL)
+        imgs = r.json()["images"]
+        assert len(imgs) == 33
+        assert imgs[0] == "https://pictures.dealer.com/v2/full/0.jpg"
+
+    def test_pages_without_the_blob_fall_back_to_llm_images(self, client):
+        r, _ = _scrape(client, _fc_response(raw_html="<html><body>no blob</body></html>"))
+        assert r.json()["images"] == ["https://cdn.example/car1.jpg",
+                                      "https://cdn.example/car2.jpg"]
+
+    def test_missing_rawhtml_entirely_falls_back_to_llm_images(self, client):
+        payload = {"data": {"markdown": "x",
+                            "extract": {"vehicles": [_vehicle()]}}}
+        r, _ = _scrape(client, _fc_response(payload=payload))
+        assert len(r.json()["images"]) == 2
+
+    def test_non_http_llm_image_entries_are_dropped(self, client):
+        v = _vehicle(images=["https://cdn.example/ok.jpg", "/relative.jpg",
+                             "data:image/png;base64,AAA", None, 12])
+        r, _ = _scrape(client, _fc_response([v]))
+        assert r.json()["images"] == ["https://cdn.example/ok.jpg"]
+
+    def test_gallery_host_is_not_pinned(self, client):
+        """Taverna serves images.dealer.com, others pictures.dealer.com — a host
+        filter here would silently drop one dealer group's photos."""
+        r, _ = _scrape(client,
+                       _fc_response(raw_html=_wis_html(5, host="images.dealer.com")),
+                       url=HASH_URL)
+        assert len(r.json()["images"]) == 5
+
+    def test_duplicate_gallery_uris_are_collapsed_in_order(self, client):
+        dupes = [{"uri": "https://pictures.dealer.com/a.jpg"},
+                 {"uri": "https://pictures.dealer.com/b.jpg"},
+                 {"uri": "https://pictures.dealer.com/a.jpg"}]
+        html = '<script>{"wisVehicle":{"images":' + json.dumps(dupes) + '}}</script>'
+        r, _ = _scrape(client, _fc_response(raw_html=html), url=HASH_URL)
+        assert r.json()["images"] == ["https://pictures.dealer.com/a.jpg",
+                                      "https://pictures.dealer.com/b.jpg"]
+
+    def test_a_longer_images_array_before_wisvehicle_is_ignored(self, client):
+        """Only an array that FOLLOWS the wisVehicle marker counts. Other
+        'images' arrays on the page (ad templates, related vehicles) must not
+        win, even when they are longer."""
+        stray = [{"uri": "https://ads.example/banner%d.jpg" % i} for i in range(50)]
+        html = ('<script>{"promo":{"images":' + json.dumps(stray) + '}}</script>'
+                + "<!--" + ("x" * 8000) + "-->"
+                + _wis_html(3))
+        r, _ = _scrape(client, _fc_response(raw_html=html), url=HASH_URL)
+        imgs = r.json()["images"]
+        assert len(imgs) == 3
+        assert all("dealer.com" in u for u in imgs)
+
+    def test_a_longer_images_array_beyond_the_window_after_wisvehicle_is_ignored(self, client):
+        """The proximity window is the other half of the guard: an 'images'
+        array sitting after the marker but far past it belongs to some other
+        component, and must lose to the real gallery even though it is longer.
+        Without the window cap, whichever array on the page is longest wins."""
+        stray = [{"uri": "https://ads.example/banner%d.jpg" % i} for i in range(50)]
+        html = (_wis_html(3)
+                + "<!--" + ("x" * 8000) + "-->"
+                + '<script>{"related":{"images":' + json.dumps(stray) + '}}</script>')
+        r, _ = _scrape(client, _fc_response(raw_html=html), url=HASH_URL)
+        imgs = r.json()["images"]
+        assert len(imgs) == 3
+        assert all("dealer.com" in u for u in imgs)
+
+
+# ---------------------------------------------------------------------------
+# /fb/extract_html — the fallback path
+# ---------------------------------------------------------------------------
+
+class TestExtractHtmlAuth:
+
+    def test_no_auth_header_is_401_and_never_calls_openai(self, client):
+        oai = MagicMock()
+        with patch("api.main.client", oai):
+            r = client.post("/fb/extract_html",
+                            json={"url": HASH_URL, "html": "<p>x</p>"})
+        assert r.status_code == 401
+        oai.chat.completions.create.assert_not_called()
+
+    def test_garbage_token_is_401(self, client):
+        oai = MagicMock()
+        with patch("api.main.client", oai):
+            r = client.post("/fb/extract_html",
+                            json={"url": HASH_URL, "html": "<p>x</p>"},
+                            headers={"Authorization": "Bearer nope"})
+        assert r.status_code == 401
+        oai.chat.completions.create.assert_not_called()
+
+
+class TestExtractHtmlFields:
+
+    def test_llm_fields_are_mapped_into_the_result(self, client):
+        r, _ = _extract(client)
+        body = r.json()
+        assert r.status_code == 200
+        assert body["Make"] == "Chrysler"
+        assert body["Model"] == "Pacifica"
+        assert body["Mileage"] == "54,233 miles"
+
+    def test_fenced_json_from_the_model_is_parsed(self, client):
+        r, _ = _extract(client, fields="```json\n" + FIELDS_JSON + "\n```")
+        assert r.status_code == 200
+        assert r.json()["Make"] == "Chrysler"
+
+    def test_prose_around_the_json_object_is_tolerated(self, client):
+        r, _ = _extract(client,
+                        fields="Sure! Here you go:\n" + FIELDS_JSON + "\nHope that helps.")
+        assert r.status_code == 200
+        assert r.json()["VIN"] == VIN_IN_URL
+
+    def test_fields_absent_from_the_model_output_are_empty_strings(self, client):
+        r, _ = _extract(client, fields=json.dumps({"Make": "Honda"}))
+        body = r.json()
+        assert body["Make"] == "Honda"
+        assert body["VIN"] == ""
+        assert body["Price"] == ""
+
+    def test_llm_failure_still_returns_200_with_the_error_in_description(self, client):
+        """The extension must never see a hard failure here — it degrades to an
+        empty form the user can fill in by hand."""
+        r, _ = _extract(client, fields_error=RuntimeError("openai down"))
+        assert r.status_code == 200
+        assert "AI field extraction failed" in r.json()["Description"]
+
+    def test_unparseable_model_output_is_caught_the_same_way(self, client):
+        r, _ = _extract(client, fields="I could not find a vehicle on that page.")
+        assert r.status_code == 200
+        assert "AI field extraction failed" in r.json()["Description"]
+
+    def test_html_is_parsed_to_text_before_being_sent_to_the_model(self, client):
+        """Markup must be stripped — sending raw HTML wastes the token budget and
+        buries the values."""
+        oai = MagicMock()
+        oai.chat.completions.create.return_value = _chat(FIELDS_JSON)
+        html = ("<html><script>var junk=1;</script>"
+                "<body><h1>2019 Chrysler Pacifica</h1></body></html>")
+        with patch("api.main.client", oai):
+            client.post("/fb/extract_html", json={"url": HASH_URL, "html": html},
+                        headers=_auth())
+        prompt = oai.chat.completions.create.call_args.kwargs["messages"][0]["content"]
+        assert "2019 Chrysler Pacifica" in prompt
+        assert "<h1>" not in prompt
+
+
+CANDIDATES = [
+    {"src": "https://cdn.example/logo.png", "alt": "dealer logo",
+     "width": 40, "height": 40},
+    {"src": "https://cdn.example/car-front.jpg", "alt": "front",
+     "width": 1200, "height": 800},
+    {"src": "https://cdn.example/car-rear.jpg", "alt": "rear",
+     "width": 1000, "height": 700},
+]
+
+
+class TestExtractHtmlImages:
+
+    def test_model_selected_photos_are_returned(self, client):
+        picked = ["https://cdn.example/car-front.jpg", "https://cdn.example/car-rear.jpg"]
+        r, _ = _extract(client, images_out=picked, candidates=CANDIDATES)
+        assert r.json()["images"] == picked
+
+    def test_no_candidates_means_no_image_call_and_an_empty_list(self, client):
+        r, calls = _extract(client, candidates=None)
+        assert r.json()["images"] == []
+        assert len(calls) == 1  # fields only — no image prompt
+
+    def test_image_llm_failure_falls_back_to_largest_candidates(self, client):
+        """Area-sorted fallback: the 1200x800 hero must outrank the 40x40 logo."""
+        r, _ = _extract(client, images_error=RuntimeError("boom"), candidates=CANDIDATES)
+        assert r.json()["images"] == ["https://cdn.example/car-front.jpg",
+                                      "https://cdn.example/car-rear.jpg",
+                                      "https://cdn.example/logo.png"]
+
+    def test_empty_model_selection_falls_back_to_largest_candidates(self, client):
+        r, _ = _extract(client, images_out=[], candidates=CANDIDATES)
+        assert r.json()["images"][0] == "https://cdn.example/car-front.jpg"
+
+    def test_fallback_is_capped_at_eight_images(self, client):
+        many = [{"src": "https://cdn.example/%d.jpg" % i, "width": i, "height": i}
+                for i in range(1, 21)]
+        r, _ = _extract(client, images_out=[], candidates=many)
+        assert len(r.json()["images"]) == 8
+
+    def test_only_sixty_candidates_are_sent_to_the_model(self, client):
+        """The prompt is capped so a 200-photo gallery can't blow the context."""
+        many = [{"src": "https://cdn.example/%d.jpg" % i, "width": 800, "height": 600}
+                for i in range(200)]
+        oai = MagicMock()
+        oai.chat.completions.create.side_effect = [
+            _chat(FIELDS_JSON), _chat(json.dumps({"images": []}))]
+        with patch("api.main.client", oai):
+            client.post("/fb/extract_html",
+                        json={"url": HASH_URL, "html": "<p>x</p>", "images": many},
+                        headers=_auth())
+        img_prompt = (oai.chat.completions.create
+                      .call_args_list[1].kwargs["messages"][0]["content"])
+        assert "cdn.example/59.jpg" in img_prompt
+        assert "cdn.example/60.jpg" not in img_prompt
+
+    def test_non_string_model_output_entries_are_dropped(self, client):
+        oai = MagicMock()
+        oai.chat.completions.create.side_effect = [
+            _chat(FIELDS_JSON),
+            _chat(json.dumps({"images": ["https://cdn.example/ok.jpg", 5, None]})),
+        ]
+        with patch("api.main.client", oai):
+            r = client.post("/fb/extract_html",
+                            json={"url": HASH_URL, "html": "<p>x</p>",
+                                  "images": CANDIDATES},
+                            headers=_auth())
+        assert r.json()["images"] == ["https://cdn.example/ok.jpg"]
+
+
+# ---------------------------------------------------------------------------
+# Cross-endpoint contract
+# ---------------------------------------------------------------------------
+
+class TestSharedContract:
+
+    def test_both_endpoints_agree_on_the_core_field_names(self, client):
+        """panel.js and facebook_fill.js read one shape regardless of which path
+        produced the data (CLAUDE.md). Drift here breaks the FB composer fill."""
+        fc, _ = _scrape(client, _fc_response())
+        ai, _ = _extract(client, candidates=CANDIDATES, images_out=[])
+        shared = {"Mileage", "VIN", "Year", "Make", "Model", "Price",
+                  "Interior Color", "Exterior Color", "Body Type",
+                  "Description", "images"}
+        assert shared <= set(fc.json())
+        assert shared <= set(ai.json())
+
+    def test_health_needs_no_auth(self, client):
+        r = client.get("/health")
+        assert r.status_code == 200
+        assert r.json() == {"status": "ok"}
