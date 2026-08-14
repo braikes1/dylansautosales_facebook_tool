@@ -222,9 +222,24 @@ near-miss VIN fixture, and a stray-gallery fixture placed where the proximity gu
 window size — both since covered.
 
 Known follow-ups:
-- **The Holman canary URL is still stale** (unchanged from the 2026-07-31 note; not re-harvested here). It is
-  kept in `live_smoke.py` flagged `known_stale`, and Taverna is the default target so a smoke run isn't
-  failed by it. Re-harvest a live Holman VDP.
+- ~~The Holman canary URL is still stale (not re-harvested here)~~ **Resolved 2026-08-14** — see the
+  "Holman canary replaced" section below. `holmanhonda.com` turned out to be gone entirely, not just stale.
 - `api/test_scrape.py` is a leftover of the same kind — duplicated scraper logic, real FireCrawl calls under
   `__main__`. It defines no tests so pytest collects nothing from it; left in place, but it has no remaining
   purpose that `live_smoke.py` doesn't serve.
+
+## Holman canary replaced with Coral Springs Honda (2026-08-14)
+
+`holmanhonda.com` no longer resolves/serves — the dealer's site is gone, not just carrying a stale VIN as
+previously recorded. Nothing on that domain to re-harvest. Replaced the `holman` target in `api/live_smoke.py`
+with `coralsprings`, a live DealerInspire-platform VDP (same VIN-in-URL-slug shape Holman had, so DealerInspire
+coverage isn't lost):
+
+```
+https://www.coralspringshonda.com/viewdetails/used/3czru5h54mm718155/2021-honda-hr-v-sport-utility
+```
+
+2021 Honda HR-V EX, VIN `3CZRU5H54MM718155` (in the URL slug), used listing with a real odometer reading.
+Note: the bare page 406s to an unidentified/no-UA client (e.g. plain `curl`) but returns 200 to a normal
+browser UA; FireCrawl fetches with a real UA and is unaffected. Verified live via `api/live_smoke.py
+--target coralsprings` — see the verification run recorded alongside this entry.

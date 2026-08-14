@@ -12,7 +12,7 @@ constantly. Run this one after a deploy, or occasionally to re-validate the
 sentinel URLs, and read the output yourself.
 
     python api/live_smoke.py                 # default target (Taverna)
-    python api/live_smoke.py --target holman
+    python api/live_smoke.py --target coralsprings
     python api/live_smoke.py --list
 
 Cost per run: 1 FireCrawl scrape with structured extraction (their credits, and
@@ -62,18 +62,15 @@ TARGETS = {
         "min_images": 10,
         "default": True,
     },
-    "holman": {
-        "label": "Holman Honda (DealerInspire canary) - URL IS STALE",
-        "url": ("https://www.holmanhonda.com/inventory/"
-                "new-2026-honda-civic-sedan-lx-fwd-4d-sedan-2hgfe2f26th600118/"),
+    "coralsprings": {
+        # Replaces the old Holman canary (2026-08-14): holmanhonda.com is gone
+        # entirely, not just stale, so there was nothing left to re-harvest on
+        # that domain. Re-harvested on the same DealerInspire platform instead.
+        "label": "Coral Springs Honda (DealerInspire canary)",
+        "url": ("https://www.coralspringshonda.com/viewdetails/used/"
+                "3czru5h54mm718155/2021-honda-hr-v-sport-utility"),
         "expect_make": "Honda",
         "min_images": 5,
-        # docs/STATE.md: the page now serves VIN 2HGFE2F51TH607925 while the URL
-        # slug still says 2HGFE2F26TH600118, so the real endpoint correctly
-        # returns 404 on it. The old harness reported PASS because it took
-        # vehicles[0] and never checked the VIN. Re-harvest a live VDP from this
-        # dealer before relying on this target.
-        "known_stale": True,
     },
     "arrigo": {
         "label": "Arrigo CDJR (DealerInspire sentinel)",
