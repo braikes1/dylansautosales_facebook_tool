@@ -404,6 +404,37 @@ def _needs_js_render(url: str) -> bool:
     return host in _JS_RENDER_DOMAINS or any(host.endswith("." + d) for d in _JS_RENDER_DOMAINS)
 
 
+# Third-party widget/theme domains that never serve vehicle photos, seen leaking
+# into the llm-extract image path (e.g. an accessibility-widget spinner icon).
+# Applies only to that path — the Dealer.com wisVehicle blob
+# (_extract_dealercom_gallery) has its own separate, already-correct sourcing.
+_NON_VEHICLE_IMAGE_DOMAINS = {"userway.org"}
+
+# Path-segment patterns for site-chrome/decorative assets (theme graphics, icons,
+# logos, spinners) rather than photos. Matched on whole path segments / filename
+# stems (word-boundaried) so a vehicle photo whose filename happens to contain one
+# of these as a substring (e.g. a VIN or trim code) isn't accidentally dropped.
+_NON_VEHICLE_IMAGE_PATH_RE = re.compile(
+    r"(?:^|[/_.-])(theme|themes|icon|icons|logo|logos|sprite|spinner|spin_wh|widget|widgetapp)(?:[/_.-]|$)",
+    re.IGNORECASE,
+)
+
+
+def _is_likely_non_vehicle_image(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host in _NON_VEHICLE_IMAGE_DOMAINS or any(
+        host.endswith("." + d) for d in _NON_VEHICLE_IMAGE_DOMAINS
+    ):
+        return True
+    path = parsed.path.lower()
+    if path.endswith(".svg"):
+        # Vehicle photos are always raster (jpg/png/webp); .svg on a dealer site
+        # is icon/logo/decorative artwork.
+        return True
+    return bool(_NON_VEHICLE_IMAGE_PATH_RE.search(path))
+
+
 @app.post("/fb/scrape_url")
 def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(default=None)):
     """
@@ -506,7 +537,10 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
         image_source = "wisVehicle"
     else:
         raw_images = vehicle.get("images") or []
-        result["images"] = [u for u in raw_images if isinstance(u, str) and u.startswith("http")]
+        result["images"] = [
+            u for u in raw_images
+            if isinstance(u, str) and u.startswith("http") and not _is_likely_non_vehicle_image(u)
+        ]
         image_source = "llm-extract"
 
     print(

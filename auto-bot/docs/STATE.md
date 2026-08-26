@@ -34,6 +34,41 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
   auth-gating logic to the page, which is out of scope for a button-only change. Left untouched; flagged here
   as a follow-up.
 
+## `/fb/scrape_url` — llm-extract image path filters out non-vehicle assets (2026-08-26)
+
+Follow-up to the JS-render fix above: on `toyotaofhollywood.com`, two non-vehicle images (a
+`userway.org` accessibility-widget spinner icon and a site-theme decorative PNG) were leaking
+into the `image_source=llm-extract` result and sorting to the front of the list, which would
+show a junk thumbnail instead of the car — the "generic badge thumbnail" part of the original
+report. See `SESSION_LOGS/2026-08-26_0015_toyota-hollywood-image-filter.md`.
+
+Fix: `api/main.py` adds `_is_likely_non_vehicle_image(url)` — a domain blocklist
+(`userway.org`), a `.svg`-extension check, and a word-boundaried path-segment regex
+(`theme(s)`, `icon(s)`, `logo(s)`, `sprite`, `spinner`, `widget`) — applied only in the
+`image_source=llm-extract` fallback branch of `scrape_url`. The Dealer.com `wisVehicle`
+gallery branch (`_extract_dealercom_gallery`) is structurally unreachable by this filter and
+has zero code changes.
+
+Verified directly against the two known-junk URLs (both correctly excluded) and against an
+adversarial "false positive" filename (`logotype-of-the-car.jpg`, correctly kept — the regex
+requires a whole path segment, not a substring match). Unexpected bonus: live-tested against a
+Taverna Chrysler (Dealer.com) VDP whose `wisVehicle` blob didn't match (unrelated, pre-existing
+VIN gap), the filter also correctly zeroed out 5 franchise-brand-logo images that were
+previously returned as "vehicle photos" on the `llm-extract` fallback.
+
+**Not fully provable end-to-end live**: FireCrawl's `llm-extract` image list is
+non-deterministic per page (same behavior already documented for DealerInspire) — no live run
+in this session reproduced the original junk images to test the filter against a live
+response containing them. The direct unit check against the exact previously-observed junk
+URLs is the authoritative verification.
+
+**New open item found while verifying, not caused by this change**: `mboftampabay.com`
+(Mercedes-Benz of Tampa), the dealer used to verify the original `wisVehicle` gallery fix on
+2026-07-31, no longer returns a `wisVehicle` blob match on the one live page checked
+(`_extract_dealercom_gallery` → 0). Possibly the same kind of site-drift as the Taverna/Coral
+Springs sentinel staleness noted below, or a real regression — not investigated further here
+(out of scope: `_extract_dealercom_gallery` was explicitly not to be touched this session).
+
 ## `/fb/scrape_url` — VIN-mismatch now errors explicitly (2026-07-30)
 
 Diagnosed a report of Arrigo CDJR detail pages "returning nothing" — see
