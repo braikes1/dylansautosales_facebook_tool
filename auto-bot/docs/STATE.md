@@ -228,6 +228,36 @@ Known follow-ups:
   `__main__`. It defines no tests so pytest collects nothing from it; left in place, but it has no remaining
   purpose that `live_smoke.py` doesn't serve.
 
+## `/fb/scrape_url` — conditional JS-render for client-side-templated VDPs (2026-08-25)
+
+Toyota of Hollywood (`toyotaofhollywood.com`) was diagnosed as rendering VDPs via
+Mustache-style client-side templates — raw HTML has unpopulated `{{placeholder}}` markers
+until JS runs, so FireCrawl's default pre-JS fetch previously (per the report) returned empty
+titles and ~2 static template-asset photos instead of the real gallery. This is a different
+root cause from the Dealer.com `wisVehicle` blob case and the DealerInspire bot-detection
+redirect case — neither of those code paths was touched.
+
+Fix: `api/main.py` now builds the FireCrawl request body conditionally. A new
+`_needs_js_render(url)` helper (hostname match against `_JS_RENDER_DOMAINS = {"toyotaofhollywood.com"}`)
+adds `"waitFor": 5000` to the `/v1/scrape` request only for that domain; every other domain's
+request is byte-identical to before. `scrape_url` calls the FireCrawl REST API directly via
+`requests.post` (not the `firecrawl-py` SDK), so `waitFor` support was confirmed against the
+live v1 API, not inferred from the installed SDK version. See
+`SESSION_LOGS/2026-08-25_1530_toyota-hollywood-js-render.md`.
+
+**Open question — could not reproduce the reported symptom live.** Every current
+`toyotaofhollywood.com` VDP tried (three different URLs/templates) already returned fully
+populated titles and a full photo gallery **even without** `waitFor`. The fix is safe to ship
+(inert on every other domain, and doesn't break the Toyota domain either), but its actual
+effect on the originally reported bug is unverified — the site may have changed since
+diagnosis, or the failing page may be a URL/template variant not found in this session.
+Needs a re-check against a URL known to currently exhibit the bug.
+
+Also confirmed (via `git stash` back to the pre-fix commit) that the Taverna and Coral
+Springs Honda `live_smoke.py` sentinels are currently 404ing on both old and new code —
+stale sentinel URLs (sold vehicles), not a regression from this change. Both need
+re-harvesting, same pattern as the earlier Holman staleness below.
+
 ## Holman canary replaced with Coral Springs Honda (2026-08-14)
 
 `holmanhonda.com` no longer resolves/serves — the dealer's site is gone, not just carrying a stale VIN as

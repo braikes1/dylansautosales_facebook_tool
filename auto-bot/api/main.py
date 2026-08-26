@@ -8,6 +8,7 @@ import os
 import re
 import json
 import requests
+import urllib.parse
 from typing import List, Optional
 
 import uuid
@@ -389,6 +390,20 @@ _FC_SCHEMA = {
 }
 
 
+# Dealer platforms known to render VDPs client-side (Mustache-style templates:
+# raw HTML has unpopulated {{placeholders}} until JS runs), so FireCrawl's
+# default pre-JS fetch never sees real vehicle data or gallery photos. Kept as
+# a minimal domain allowlist rather than a general default — waitFor adds
+# latency/cost to every scrape on the matched domain, and most dealer sites
+# (Dealer.com, DealerInspire, etc.) already work without it.
+_JS_RENDER_DOMAINS = {"toyotaofhollywood.com"}
+
+
+def _needs_js_render(url: str) -> bool:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host in _JS_RENDER_DOMAINS or any(host.endswith("." + d) for d in _JS_RENDER_DOMAINS)
+
+
 @app.post("/fb/scrape_url")
 def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(default=None)):
     """
@@ -398,20 +413,29 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
     _require_jwt(authorization)
     fc_api_key = os.environ["FIRECRAWL_API_KEY"]
 
+    fc_payload = {
+        # rawHtml is requested so the Dealer.com gallery blob is available
+        # to _extract_dealercom_gallery below; markdown/extract are
+        # unchanged and still drive every non-photo field.
+        "url": body.url,
+        "formats": ["markdown", "rawHtml", "extract"],
+        "extract": {"schema": _FC_SCHEMA},
+    }
+    if _needs_js_render(body.url):
+        # This dealer's VDPs are Mustache-templated client-side; the raw HTML
+        # FireCrawl fetches pre-JS still has unpopulated {{placeholders}}.
+        # waitFor tells FireCrawl to wait for the page's JS to run before
+        # capturing content. Slower/costlier per scrape, so gated to only
+        # the domains diagnosed as needing it.
+        fc_payload["waitFor"] = 5000
+
     fc_resp = requests.post(
         "https://api.firecrawl.dev/v1/scrape",
         headers={
             "Authorization": f"Bearer {fc_api_key}",
             "Content-Type": "application/json",
         },
-        json={
-            # rawHtml is requested so the Dealer.com gallery blob is available
-            # to _extract_dealercom_gallery below; markdown/extract are
-            # unchanged and still drive every non-photo field.
-            "url": body.url,
-            "formats": ["markdown", "rawHtml", "extract"],
-            "extract": {"schema": _FC_SCHEMA},
-        },
+        json=fc_payload,
         timeout=60,
     )
 
