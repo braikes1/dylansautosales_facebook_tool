@@ -1283,3 +1283,38 @@ def billing_portal(authorization: Optional[str] = Header(default=None)):
     return {"portal_url": portal_session.url}
 
 
+# =========================================================================
+# BUG REPORTS
+# =========================================================================
+
+class BugReportBody(BaseModel):
+    description: str
+    category: str
+    app_version: Optional[str] = None
+
+
+@app.post("/bugs")
+def submit_bug_report(body: BugReportBody, authorization: Optional[str] = Header(default=None)):
+    """
+    File a bug report for the signed-in user.
+    - Requires valid JWT
+    - Inserts into Supabase 'bug_reports' (status defaults to 'open')
+    """
+    payload = _require_jwt(authorization)
+    email = payload.get("email")
+
+    result = supabase.table("users").select("id").eq("email", email).execute()
+    if not result.data:
+        raise HTTPException(status_code=404, detail="User not found.")
+    user_id = result.data[0]["id"]
+
+    inserted = supabase.table("bug_reports").insert({
+        "user_id": user_id,
+        "description": body.description,
+        "category": body.category,
+        "app_version": body.app_version,
+    }).execute()
+
+    return {"bug_report": inserted.data[0]}
+
+

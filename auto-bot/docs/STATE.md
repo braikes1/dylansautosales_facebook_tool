@@ -308,3 +308,37 @@ https://www.coralspringshonda.com/viewdetails/used/3czru5h54mm718155/2021-honda-
 Note: the bare page 406s to an unidentified/no-UA client (e.g. plain `curl`) but returns 200 to a normal
 browser UA; FireCrawl fetches with a real UA and is unaffected. Verified live via `api/live_smoke.py
 --target coralsprings` — see the verification run recorded alongside this entry.
+
+## bug_reports table + POST /bugs (2026-09-08) — table live, endpoint not yet deployed
+
+New `bug_reports` table (`api/sql/20260907_bug_reports.sql`) applied live to the Supabase project via
+MCP (`bug_reports` confirmed present with RLS on, correct columns, FK to `users`) and `POST /bugs`
+added in `api/main.py` (same `_require_jwt`/`{detail}` pattern as `/billing/*`). Mocked tests
+(`api/test_bugs.py`) pass. **Not yet on Render** — this repo is ahead of `origin/main` and hasn't been
+pushed, so `/bugs` isn't in the list above yet; add it once deployed. Live end-to-end verification
+(real JWT → 200 → row visible) was not completed against a running server in this session — see
+`SESSION_LOGS/2026-09-08_0424_bug-reports-endpoint.md` for what was verified (schema/RLS via direct
+Supabase MCP insert/read/delete) versus what's still open (local `/auth/login` 500, deploy).
+
+## Follow-up needed: both live_smoke.py sentinels are stale (2026-09-08)
+
+Pushed the 7 pending commits to `origin/main` (`efda45c..1c363f2`) and confirmed the Render deploy
+went live. Ran `api/live_smoke.py --target taverna` and `--target coralsprings` against the deployed
+service post-deploy — both failed, same result before and after the deploy, so neither is a
+deploy regression:
+
+- **Taverna Chrysler** (`tavernachryslerdodgejeepramfiat.com`, 2019 Pacifica): the listing URL now
+  returns **HTTP 410 Gone** when fetched directly — the page itself is dead, not just missing the
+  vehicle. `/fb/scrape_url` still returns 200 with a near-empty stub (Year/Make/Model/Fuel Type
+  only, 0 images) because FireCrawl scrapes *something* off the dead URL, but there's no real
+  listing left to extract from.
+- **Coral Springs Honda** (`coralspringshonda.com`, 2021 HR-V, VIN `3CZRU5H54MM718155`): confirmed
+  live by fetching the page directly — that VIN is no longer in inventory (sold). Current listings
+  are 2022/2024 HR-Vs only. `/fb/scrape_url` correctly 404s with
+  `"FireCrawl extracted vehicle data from this URL, but none of it matches VIN ... (expected from
+  the request)."`
+
+Both need replacement sentinel URLs, same pattern as the Holman → Coral Springs replacement above.
+Not done in this session — re-harvesting live VDP URLs is a separate task. Coral Springs itself was
+only harvested 2026-08-14, so canary vehicles on these platforms are going stale faster than
+expected; worth a shorter recheck cadence once replaced.
