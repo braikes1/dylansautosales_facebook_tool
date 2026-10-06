@@ -110,6 +110,35 @@ def _wis_html(n=33, host="pictures.dealer.com"):
             + json.dumps(imgs) + ',"vin":"X"}};</script>')
 
 
+def _dealeron_html(ip=48, sp=21, vin=VIN_IN_URL, dealer_id="19146",
+                   thumbs=True, others=()):
+    """A DealerOn VDP's photo markup, as _extract_dealeron_gallery sees it.
+
+    Every gallery photo appears ONLY as a root-relative /inventoryphotos/...
+    path repeated across responsive srcset width variants — never as an
+    absolute URL — which is why the llm-extract fallback (startswith("http"))
+    drops the whole set. `thumbs`/`others` reproduce the similar-vehicles
+    carousel, whose photos use an extra /thumbs/ segment and belong to other
+    VINs. Mirrors hustoncadillac.com.
+    """
+    def _variants(path):
+        return ('<img src="%s" srcset="%s?bg-color=FFFFFF&width=400 400w,'
+                '%s?bg-color=FFFFFF&width=800 800w">' % (path, path, path))
+
+    v = vin.lower()
+    parts = []
+    for i in range(1, ip + 1):
+        parts.append(_variants("/inventoryphotos/%s/%s/ip/%d.jpg" % (dealer_id, v, i)))
+    for i in range(1, sp + 1):
+        parts.append(_variants("/inventoryphotos/%s/%s/sp/%d.jpg" % (dealer_id, v, i)))
+    if thumbs:
+        parts.append(_variants("/inventoryphotos/%s/%s/ip/thumbs/1.jpg" % (dealer_id, v)))
+    for other in others:
+        parts.append(_variants(
+            "/inventoryphotos/%s/%s/ip/thumbs/1.jpg" % (dealer_id, other.lower())))
+    return "<html><body>" + "".join(parts) + "</body></html>"
+
+
 # -- OpenAI doubles (for /fb/extract_html) ------------------------------------
 
 def _chat(content):
@@ -452,6 +481,86 @@ class TestScrapeUrlGallery:
         imgs = r.json()["images"]
         assert len(imgs) == 3
         assert all("dealer.com" in u for u in imgs)
+
+
+# ---------------------------------------------------------------------------
+# /fb/scrape_url — DealerOn galleries (relative inventoryphotos paths)
+# ---------------------------------------------------------------------------
+
+class TestScrapeUrlDealerOnGallery:
+
+    def test_relative_inventoryphotos_paths_supply_the_full_gallery(self, client):
+        """48 interior/exterior + 21 studio = the 69 the carousel shows. The
+        llm-extract list only had 2, and could never carry these at all since
+        they are relative."""
+        r, _ = _scrape(client, _fc_response(raw_html=_dealeron_html(48, 21)))
+        imgs = r.json()["images"]
+        assert len(imgs) == 69
+        assert imgs[0] == ("https://www.holmanhonda.com/inventoryphotos/19146/"
+                           "2hgfe2f26th600118/ip/1.jpg")
+
+    def test_absolute_urls_are_built_from_the_request_origin(self, client):
+        """The paths are root-relative, so the origin has to come from the URL
+        the client asked for — there is no host in the markup to read."""
+        r, _ = _scrape(client, _fc_response(raw_html=_dealeron_html(2, 0)))
+        assert all(u.startswith("https://www.holmanhonda.com/inventoryphotos/")
+                   for u in r.json()["images"])
+
+    def test_gallery_is_ordered_ip_then_sp_each_numerically(self, client):
+        """Not lexicographic: photo 2 must precede photo 10, and the
+        interior/exterior set precedes the studio set (ip/1 is what the page
+        itself advertises as rel=image_src)."""
+        imgs = _scrape(client, _fc_response(raw_html=_dealeron_html(12, 3)))[0].json()["images"]
+        tail = [u.rsplit("/inventoryphotos/19146/2hgfe2f26th600118/", 1)[1] for u in imgs]
+        assert tail[:4] == ["ip/1.jpg", "ip/2.jpg", "ip/3.jpg", "ip/4.jpg"]
+        assert tail[11:] == ["ip/12.jpg", "sp/1.jpg", "sp/2.jpg", "sp/3.jpg"]
+
+    def test_thumbnail_variants_are_excluded(self, client):
+        """.../ip/thumbs/1.jpg is a carousel thumbnail, not a gallery photo."""
+        imgs = _scrape(client, _fc_response(raw_html=_dealeron_html(3, 0, thumbs=True)))[0].json()["images"]
+        assert len(imgs) == 3
+        assert not any("/thumbs/" in u for u in imgs)
+
+    def test_other_vehicles_photos_on_the_page_are_excluded(self, client):
+        """A VDP also carries a similar-vehicles carousel. Attaching those to
+        this listing would show the customer a different car."""
+        html = _dealeron_html(4, 0, others=("1GYKNCR45TZ117357", "1GYKNBR41TZ110769"))
+        imgs = _scrape(client, _fc_response(raw_html=html))[0].json()["images"]
+        assert len(imgs) == 4
+        assert all("2hgfe2f26th600118" in u for u in imgs)
+
+    def test_expected_vin_absent_from_the_page_falls_back_rather_than_guessing(self, client):
+        """If the only photos on the page belong to some other vehicle, return
+        nothing from this path instead of mislabelling them as this listing's."""
+        html = _dealeron_html(6, 2, vin="1GYKNCR45TZ117357", thumbs=False)
+        r, _ = _scrape(client, _fc_response(raw_html=html))
+        assert r.json()["images"] == ["https://cdn.example/car1.jpg",
+                                      "https://cdn.example/car2.jpg"]
+
+    def test_url_without_a_vin_takes_the_largest_photo_set(self, client):
+        """Some platforms put no VIN in the URL (Dealer.com uses a hash). The
+        subject vehicle's set dominates a VDP, so the largest wins — the same
+        rule _extract_dealercom_gallery uses for competing images arrays."""
+        html = _dealeron_html(7, 0, vin="1GYKNCR45TZ117357", thumbs=False,
+                              others=("1GYKNBR41TZ110769",))
+        imgs = _scrape(client, _fc_response(raw_html=html), url=HASH_URL)[0].json()["images"]
+        assert len(imgs) == 7
+        assert all("1gykncr45tz117357" in u for u in imgs)
+
+    def test_dealercom_blob_still_wins_when_both_are_present(self, client):
+        """The Dealer.com path is unchanged and keeps priority; this one only
+        runs when that blob is absent."""
+        html = _wis_html(5) + _dealeron_html(40, 10)
+        imgs = _scrape(client, _fc_response(raw_html=html))[0].json()["images"]
+        assert len(imgs) == 5
+        assert all("pictures.dealer.com" in u for u in imgs)
+
+    def test_pages_with_neither_source_still_fall_back_to_llm_images(self, client):
+        """Guards the untouched generic fallback: a page with no blob and no
+        inventoryphotos paths behaves exactly as it did before this path."""
+        r, _ = _scrape(client, _fc_response(raw_html="<html><body>nothing</body></html>"))
+        assert r.json()["images"] == ["https://cdn.example/car1.jpg",
+                                      "https://cdn.example/car2.jpg"]
 
 
 # ---------------------------------------------------------------------------

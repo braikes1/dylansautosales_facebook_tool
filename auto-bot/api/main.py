@@ -360,6 +360,79 @@ def _extract_dealercom_gallery(raw_html: str) -> List[str]:
     return urls
 
 
+# DealerOn VDPs (e.g. hustoncadillac.com) don't embed a gallery JSON blob at
+# all — they reference every photo in the raw HTML as a *root-relative* path
+# inside responsive srcset attributes:
+#     /inventoryphotos/{dealerId}/{vin}/{ip|sp}/{n}.jpg
+# FireCrawl's markdown/LLM extract only surfaces the handful the carousel
+# renders eagerly, and the generic fallback in scrape_url() discards the rest
+# outright because it requires startswith("http"). All 69 of 69 photos were
+# present in the default (non-JS) rawHtml on the page that prompted this, so
+# this needs no FireCrawl waitFor/option change — nothing changes for any
+# other site. See SESSION_LOGS/2026-10-06_1402_non-dealercom-gallery.md.
+#
+# The index must sit directly after the type segment: similar-vehicle carousels
+# on the same page use a 5-segment .../{ip|sp}/thumbs/{n}.jpg form, which this
+# deliberately does not match (we want the subject vehicle's full-size set, not
+# other vehicles' thumbnails).
+_DEALERON_PHOTO_RE = re.compile(
+    r"/inventoryphotos/(\d+)/([A-Za-z0-9]+)/([A-Za-z]+)/(\d+)\.(?:jpg|jpeg|png|webp)",
+    re.IGNORECASE,
+)
+# Carousel order on the pages sampled: interior/exterior ("ip") first — ip/1 is
+# also what the page advertises as <link rel="image_src"> — then studio ("sp"),
+# then anything unrecognised. Unlike Dealer.com's wisVehicle blob there is no
+# explicit canonical array to preserve, so impose a deterministic order.
+_DEALERON_TYPE_ORDER = {"ip": 0, "sp": 1}
+
+
+def _extract_dealeron_gallery(
+    raw_html: str, page_url: str, target_vin: Optional[str]
+) -> List[str]:
+    """Pull the full photo list out of a DealerOn VDP's root-relative
+    inventoryphotos paths, resolved against the page's own origin. Returns []
+    for any page without them (i.e. every non-DealerOn site), so callers fall
+    back to the LLM-extracted images."""
+    if not raw_html:
+        return []
+
+    parsed_url = urllib.parse.urlparse(page_url or "")
+    if not parsed_url.scheme or not parsed_url.hostname:
+        return []
+    origin = f"{parsed_url.scheme}://{parsed_url.netloc}"
+
+    # Group by the VIN embedded in the path: a VDP also carries a few
+    # similar-vehicle photos, and mixing those in would attach another car's
+    # pictures to this listing.
+    by_vin: dict = {}
+    for m in _DEALERON_PHOTO_RE.finditer(raw_html):
+        vin = m.group(2).upper()
+        type_seg = m.group(3).lower()
+        index = int(m.group(4))
+        by_vin.setdefault(vin, {})[m.group(0)] = (
+            _DEALERON_TYPE_ORDER.get(type_seg, len(_DEALERON_TYPE_ORDER)),
+            type_seg,
+            index,
+        )
+    if not by_vin:
+        return []
+
+    wanted = (target_vin or "").strip().upper()
+    if wanted and wanted in by_vin:
+        chosen = by_vin[wanted]
+    elif wanted:
+        # A VIN was expected but this page carries photos for other vehicles
+        # only — the subject vehicle's set isn't here, so don't guess.
+        return []
+    else:
+        # No VIN to match on (some platforms don't put one in the URL). The
+        # subject vehicle's set dominates a VDP, so take the largest, mirroring
+        # how _extract_dealercom_gallery picks the longest candidate array.
+        chosen = max(by_vin.values(), key=len)
+
+    return [origin + path for path, _ in sorted(chosen.items(), key=lambda kv: kv[1])]
+
+
 _FC_SCHEMA = {
     "type": "object",
     "properties": {
@@ -541,9 +614,21 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
     # over the LLM's markdown-visible subset, which is missing most of it.
     # Everything else falls back to the extractor's list unchanged.
     gallery = _extract_dealercom_gallery(fc_data["data"].get("rawHtml") or "")
+    # Second platform-scoped attempt, only when the Dealer.com blob isn't there
+    # (so Dealer.com pages pay nothing for this and behave exactly as before).
+    dealeron_gallery = (
+        []
+        if gallery
+        else _extract_dealeron_gallery(
+            fc_data["data"].get("rawHtml") or "", body.url, target_vin
+        )
+    )
     if gallery:
         result["images"] = gallery
         image_source = "wisVehicle"
+    elif dealeron_gallery:
+        result["images"] = dealeron_gallery
+        image_source = "dealeron-inventoryphotos"
     else:
         raw_images = vehicle.get("images") or []
         result["images"] = [
