@@ -1,6 +1,6 @@
 # api/main.py
 from fastapi import FastAPI, HTTPException, Header, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from bs4 import BeautifulSoup
 from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI
@@ -1296,10 +1296,48 @@ def billing_portal(authorization: Optional[str] = Header(default=None)):
 # BUG REPORTS
 # =========================================================================
 
+# Same rules as the CHECK constraints in api/sql/20261210_bug_reports_context.sql.
+BUG_ERROR_TYPES = ("download_failed", "pictures_missing", "no_pictures", "other")
+_BUG_SITE_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
+_BUG_SITE_URL_MAX = 2048
+_BUG_SHORT_MAX = 200  # page, device
+
+
 class BugReportBody(BaseModel):
     description: str
     category: str
     app_version: Optional[str] = None
+    # Optional context (iPull job 074). Untrusted user input: stored as data only,
+    # never logged and never sent to an LLM.
+    page: Optional[str] = None
+    site_url: Optional[str] = None
+    error_type: Optional[str] = None
+    device: Optional[str] = None
+
+    @field_validator("site_url")
+    @classmethod
+    def _check_site_url(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        if not _BUG_SITE_URL_RE.match(v):
+            raise ValueError("site_url must start with http:// or https://")
+        if len(v) > _BUG_SITE_URL_MAX:
+            raise ValueError(f"site_url must be at most {_BUG_SITE_URL_MAX} characters")
+        return v
+
+    @field_validator("error_type")
+    @classmethod
+    def _check_error_type(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in BUG_ERROR_TYPES:
+            raise ValueError("error_type must be one of: " + ", ".join(BUG_ERROR_TYPES))
+        return v
+
+    @field_validator("page", "device")
+    @classmethod
+    def _check_short(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and len(v) > _BUG_SHORT_MAX:
+            raise ValueError(f"must be at most {_BUG_SHORT_MAX} characters")
+        return v
 
 
 @app.post("/bugs")
@@ -1307,7 +1345,9 @@ def submit_bug_report(body: BugReportBody, authorization: Optional[str] = Header
     """
     File a bug report for the signed-in user.
     - Requires valid JWT
+    - user_id comes only from the JWT's user, never from the body
     - Inserts into Supabase 'bug_reports' (status defaults to 'open')
+    - page, site_url, error_type and device are inserted only when sent
     """
     payload = _require_jwt(authorization)
     email = payload.get("email")
@@ -1317,12 +1357,18 @@ def submit_bug_report(body: BugReportBody, authorization: Optional[str] = Header
         raise HTTPException(status_code=404, detail="User not found.")
     user_id = result.data[0]["id"]
 
-    inserted = supabase.table("bug_reports").insert({
+    row = {
         "user_id": user_id,
         "description": body.description,
         "category": body.category,
         "app_version": body.app_version,
-    }).execute()
+    }
+    for key in ("page", "site_url", "error_type", "device"):
+        value = getattr(body, key)
+        if value is not None:
+            row[key] = value
+
+    inserted = supabase.table("bug_reports").insert(row).execute()
 
     return {"bug_report": inserted.data[0]}
 
