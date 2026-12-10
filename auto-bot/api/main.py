@@ -446,11 +446,12 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
 
     fc_payload = {
         # rawHtml is requested so the Dealer.com gallery blob is available
-        # to _extract_dealercom_gallery below; markdown/extract are
+        # to _extract_dealercom_gallery below; markdown/json are
         # unchanged and still drive every non-photo field.
+        # Firecrawl v2: v1's "extract" format + top-level "extract" option
+        # became a {"type": "json", "schema": ...} entry in formats.
         "url": body.url,
-        "formats": ["markdown", "rawHtml", "extract"],
-        "extract": {"schema": _FC_SCHEMA},
+        "formats": ["markdown", "rawHtml", {"type": "json", "schema": _FC_SCHEMA}],
     }
     if _needs_js_render(body.url):
         # This dealer's VDPs are Mustache-templated client-side; the raw HTML
@@ -461,7 +462,7 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
         fc_payload["waitFor"] = 5000
 
     fc_resp = requests.post(
-        "https://api.firecrawl.dev/v1/scrape",
+        "https://api.firecrawl.dev/v2/scrape",
         headers={
             "Authorization": f"Bearer {fc_api_key}",
             "Content-Type": "application/json",
@@ -480,7 +481,8 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
 
     # Navigate to vehicles array — use bracket access per spec
     try:
-        extract = fc_data["data"]["extract"]
+        # Firecrawl v2 returns the structured result under data.json (v1: data.extract).
+        extract = fc_data["data"]["json"]
         vehicles = extract["vehicles"]
     except (KeyError, TypeError) as e:
         print(f"[scrape_url] FireCrawl response structure unexpected: {fc_data}", flush=True)

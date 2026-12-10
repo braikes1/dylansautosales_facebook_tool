@@ -7,4 +7,4 @@ supabase
 bcrypt
 pyjwt
 stripe
-firecrawl-py
+firecrawl-py==4.60.0

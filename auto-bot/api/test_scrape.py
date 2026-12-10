@@ -63,15 +63,14 @@ def scrape_vehicle(url: str, vin: str = None) -> dict:
 
     print(f"[test_scrape] Calling FireCrawl for: {url}", flush=True)
     fc_resp = requests.post(
-        "https://api.firecrawl.dev/v1/scrape",
+        "https://api.firecrawl.dev/v2/scrape",
         headers={
             "Authorization": f"Bearer {fc_api_key}",
             "Content-Type": "application/json",
         },
         json={
             "url": url,
-            "formats": ["markdown", "extract"],
-            "extract": {"schema": _FC_SCHEMA},
+            "formats": ["markdown", {"type": "json", "schema": _FC_SCHEMA}],
         },
         timeout=90,
     )
@@ -83,7 +82,7 @@ def scrape_vehicle(url: str, vin: str = None) -> dict:
     fc_data = fc_resp.json()
 
     try:
-        extract = fc_data["data"]["extract"]
+        extract = fc_data["data"]["json"]
         vehicles = extract["vehicles"]
     except (KeyError, TypeError) as e:
         print(f"[test_scrape] Unexpected structure: {json.dumps(fc_data, indent=2)[:1000]}")
@@ -92,7 +91,7 @@ def scrape_vehicle(url: str, vin: str = None) -> dict:
 
     if not vehicles:
         print("[test_scrape] No vehicles returned! Dumping extract:")
-        print(json.dumps(fc_data.get("data", {}).get("extract"), indent=2))
+        print(json.dumps(fc_data.get("data", {}).get("json"), indent=2))
         print("\nMarkdown snippet:")
         print(fc_data.get("data", {}).get("markdown", "")[:2000])
         sys.exit(1)

@@ -82,7 +82,7 @@ def _fc_response(vehicles=None, raw_html="", ok=True, status=200,
     if payload is None:
         payload = {"data": {"markdown": "# vehicle",
                             "rawHtml": raw_html,
-                            "extract": {"vehicles": vehicles
+                            "json": {"vehicles": vehicles
                                         if vehicles is not None else [_vehicle()]}}}
     resp.json.return_value = payload
     return resp
@@ -279,9 +279,16 @@ class TestScrapeUrlUpstreamFailures:
             r, reqs = _scrape(client, _fc_response(raw_html=_wis_html()))
         assert r.status_code == 200
         sent = reqs.post.call_args.kwargs["json"]
-        assert set(sent["formats"]) == {"markdown", "rawHtml", "extract"}
+        # Firecrawl v2: the structured-extract request is a {"type": "json"}
+        # object inside formats, and the endpoint is /v2/scrape.
+        assert reqs.post.call_args.args[0] == "https://api.firecrawl.dev/v2/scrape"
+        str_formats = {f for f in sent["formats"] if isinstance(f, str)}
+        json_formats = [f for f in sent["formats"] if isinstance(f, dict)]
+        assert str_formats == {"markdown", "rawHtml"}
+        assert len(json_formats) == 1 and json_formats[0]["type"] == "json"
+        assert "extract" not in sent
         assert sent["url"] == VIN_URL
-        assert "vehicles" in sent["extract"]["schema"]["properties"]
+        assert "vehicles" in json_formats[0]["schema"]["properties"]
         hdrs = reqs.post.call_args.kwargs["headers"]
         assert hdrs["Authorization"] == "Bearer fc-fake-key"
 
@@ -366,7 +373,7 @@ class TestScrapeUrlGallery:
 
     def test_missing_rawhtml_entirely_falls_back_to_llm_images(self, client):
         payload = {"data": {"markdown": "x",
-                            "extract": {"vehicles": [_vehicle()]}}}
+                            "json": {"vehicles": [_vehicle()]}}}
         r, _ = _scrape(client, _fc_response(payload=payload))
         assert len(r.json()["images"]) == 2
 
