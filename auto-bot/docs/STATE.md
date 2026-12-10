@@ -15,6 +15,21 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
+## `/fb/scrape_url` moved to Firecrawl v2 (2026-12-10) — branch `fix/firecrawl-v2`, not yet deployed
+
+Firecrawl v1 scrape stops 2026-12-10 15:00 UTC. `scrape_url` now calls
+`POST https://api.firecrawl.dev/v2/scrape` with
+`formats: ["markdown", "rawHtml", {"type": "json", "schema": _FC_SCHEMA}]`, `maxAge: 0`,
+`proxy: "basic"` (+ `waitFor: 5000` for toyotaofhollywood.com, unchanged) and reads `data.json`
+(was `data.extract`).
+- `maxAge: 0`: v2 otherwise serves a cached copy up to 2 days old (sold cars, old prices).
+- `proxy: "basic"`: v2 defaults to `auto`.
+- Still REST via `requests.post`; `firecrawl-py` stays in requirements, unused and unpinned.
+- Earlier sections below that mention `/v1/scrape`, `"extract"` or `data.extract` describe the v1 call
+  as it was then.
+- Rollback tag: `pre-firecrawl-v2` (`88e54c3`). Details, canary counts and risks:
+  `FIRECRAWL_V2_REPORT.md`.
+
 ## Website
 
 - `website/account.html` — post-sign-in account view (hard auth redirect to `login.html` if no token).

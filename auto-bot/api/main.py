@@ -452,6 +452,13 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
         # became a {"type": "json", "schema": ...} entry in formats.
         "url": body.url,
         "formats": ["markdown", "rawHtml", {"type": "json", "schema": _FC_SCHEMA}],
+        # v2 defaults differ from v1; pin both back to v1 behavior.
+        # maxAge 0: always fetch the live page (v2 default serves a cached copy
+        # up to 2 days old, which can show sold cars and old prices).
+        "maxAge": 0,
+        # proxy basic: v1's default. v2 defaults to "auto", which may retry
+        # with the enhanced proxy at a higher credit cost.
+        "proxy": "basic",
     }
     if _needs_js_render(body.url):
         # This dealer's VDPs are Mustache-templated client-side; the raw HTML

@@ -31,3 +31,21 @@ trusting a before/after comparison. Small thing to try writing yourself: the one
 in `fc_payload`, plus a test assertion for it.
 
 **Next task:** decide on maxAge, then merge and deploy before 15:00 UTC, then run `api/live_smoke.py`.
+
+## Follow-up (same night, approved by Bryan)
+
+- Added `maxAge: 0` and `proxy: "basic"` to the request, with 6 tests. They fail without the lines
+  and pass with them.
+- `firecrawl-py` was already in requirements before this job (unpinned), so the pin was removed and
+  the line is back to the original.
+- Updated `docs/STATE.md` and `docs/ENDPOINT_CONTRACT.md` to describe the v2 call.
+- Toyota old-vs-new runs:
+  - Camry and the Tacoma URL Bryan pasted (live, VIN matched).
+  - Same 33 photos in the page HTML on both versions, so `waitFor` works.
+  - The app's photo count swings 2–33 because the AI picker varies.
+  - Tacoma medians over 5 rounds: 4 old vs 5 new. One round was 33 old vs 10 new; flagged in the
+    report.
+- Tests: `2 failed, 177 passed, 14 errors` (the same 2 failures and 14 errors as before; +6 new
+  tests).
+- Lesson: v1 also returned cache hits when a recent copy existed, so "v1 never cached" was not true
+  in practice.

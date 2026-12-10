@@ -292,6 +292,32 @@ class TestScrapeUrlUpstreamFailures:
         hdrs = reqs.post.call_args.kwargs["headers"]
         assert hdrs["Authorization"] == "Bearer fc-fake-key"
 
+    @pytest.mark.parametrize("url", [
+        VIN_URL,
+        HASH_URL,
+        # waitFor domain: its payload is built on a separate branch.
+        "https://www.toyotaofhollywood.com/vehicle/New/2026/Toyota/Camry/4T1DAACK0TU741453/",
+    ])
+    def test_firecrawl_cache_is_off(self, client, url):
+        """Firecrawl v2 serves a cached page up to 2 days old unless maxAge is
+        0 (v1 never cached). A cached page can show a sold car or an old price."""
+        _, reqs = _scrape(client, _fc_response([]), url=url)
+        sent = reqs.post.call_args.kwargs["json"]
+        assert "maxAge" in sent
+        assert sent["maxAge"] == 0
+
+    @pytest.mark.parametrize("url", [
+        VIN_URL,
+        HASH_URL,
+        "https://www.toyotaofhollywood.com/vehicle/New/2026/Toyota/Camry/4T1DAACK0TU741453/",
+    ])
+    def test_firecrawl_proxy_is_basic(self, client, url):
+        """v1 used the basic proxy. v2 defaults to "auto", which can retry with
+        the costlier enhanced proxy, so basic is pinned explicitly."""
+        _, reqs = _scrape(client, _fc_response([]), url=url)
+        sent = reqs.post.call_args.kwargs["json"]
+        assert sent.get("proxy") == "basic"
+
 
 # ---------------------------------------------------------------------------
 # /fb/scrape_url — field mapping

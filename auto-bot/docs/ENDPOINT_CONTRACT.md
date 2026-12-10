@@ -174,10 +174,19 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
     _require_jwt(authorization)
     fc_api_key = os.environ["FIRECRAWL_API_KEY"]
 
+    # Firecrawl v2 (since 2026-12-10). maxAge 0 = never serve a cached page;
+    # proxy "basic" = v1's default. waitFor 5000 is added only for
+    # toyotaofhollywood.com (see _needs_js_render).
+    fc_payload = {
+        "url": body.url,
+        "formats": ["markdown", "rawHtml", {"type": "json", "schema": _FC_SCHEMA}],
+        "maxAge": 0,
+        "proxy": "basic",
+    }
     fc_resp = requests.post(
-        "https://api.firecrawl.dev/v1/scrape",
+        "https://api.firecrawl.dev/v2/scrape",
         headers={"Authorization": f"Bearer {fc_api_key}", "Content-Type": "application/json"},
-        json={"url": body.url, "formats": ["markdown", "extract"], "extract": {"schema": _FC_SCHEMA}},
+        json=fc_payload,
         timeout=60,
     )
 
@@ -186,7 +195,7 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
 
     fc_data = fc_resp.json()
     try:
-        extract = fc_data["data"]["extract"]
+        extract = fc_data["data"]["json"]   # v1 was data.extract
         vehicles = extract["vehicles"]
     except (KeyError, TypeError) as e:
         raise HTTPException(status_code=502, detail=f"FireCrawl extract missing: {e}")
@@ -245,7 +254,7 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
   }
   ```
   `images` is the field relevant to "photo gallery" — a flat array of `http(s)` string URLs, sourced
-  directly from FireCrawl's structured `extract.vehicles[].images`, filtered only to strings that
+  directly from FireCrawl's structured `json.vehicles[].images` (v1: `extract.vehicles[].images`), filtered only to strings that
   start with `http` (`api/main.py:353`). No count cap, no dedup, no curation step (unlike
   `/fb/extract_html`'s GPT vision image-picking pass, see below).
 - **Errors**:
@@ -253,7 +262,7 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
   |---|---|---|
   | 401 | standard JWT error shapes | missing/invalid token |
   | 502 | `{"detail": "FireCrawl error <code>: <first 400 chars of FireCrawl's response>"}` | FireCrawl HTTP call itself failed |
-  | 502 | `{"detail": "FireCrawl extract missing: <KeyError text>"}` | FireCrawl responded 200 but `data.extract.vehicles` wasn't in the expected shape |
+  | 502 | `{"detail": "FireCrawl extract missing: <KeyError text>"}` | FireCrawl responded 200 but `data.json.vehicles` wasn't in the expected shape |
   | 404 | `{"detail": "FireCrawl returned no vehicles for this URL."}` | FireCrawl found no vehicle schema match on the page |
   | 500 | no JSON body (bare) | `FIRECRAWL_API_KEY` env var unset — `os.environ["FIRECRAWL_API_KEY"]` raises `KeyError`, uncaught |
   | 422 | FastAPI validation shape | `url` missing |
