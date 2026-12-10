@@ -420,6 +420,64 @@ def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(defaul
 
 ---
 
+## 5. File a bug report — `POST /bugs`
+
+Added 2026-12-10 (iPull job 074). Written from `api/main.py:1296-1373` and `api/test_bugs.py`.
+Before this, `/bugs` (added in 88e54c3) was not documented here.
+
+- **Auth header**: `Authorization: Bearer <jwt>`, required, checked by `_require_jwt()`
+  (`api/main.py:879-887`). The user is looked up by the JWT's `email`; `user_id` comes **only**
+  from that row. A `user_id` in the body is ignored (Pydantic drops unknown fields), so a report
+  can only be filed under the caller's own account. There is no read endpoint for bug reports.
+- **Request body** (`BugReportBody`, `api/main.py:1306-1340`):
+  ```json
+  {
+    "description": "string",
+    "category": "string",
+    "app_version": "string | null",
+    "page": "string | null",
+    "site_url": "string | null",
+    "error_type": "string | null",
+    "device": "string | null"
+  }
+  ```
+  | Field | Required | Rule (a violation returns 422) |
+  |---|---|---|
+  | `description` | yes | any string, `""` allowed, no length cap |
+  | `category` | yes | any string (the iPull app sends `download_failing` or `other`) |
+  | `app_version` | no | any string or null |
+  | `page` | no | null, or at most 200 characters (the app sends a route path, query cut off) |
+  | `site_url` | no | null, or matches `^https?://` (case-insensitive) and at most 2048 characters |
+  | `error_type` | no | null, or one of `download_failed`, `pictures_missing`, `no_pictures`, `other` |
+  | `device` | no | null, or at most 200 characters (the app sends `"<platform> <os version>"`) |
+
+  These are the same rules as the CHECK constraints in `api/sql/20261210_bug_reports_context.sql`.
+- **What is inserted** into `bug_reports`: always `user_id`, `description`, `category`,
+  `app_version` (null when not sent). Each of `page`, `site_url`, `error_type`, `device` is
+  included **only when it is not null**, so an old-style body inserts exactly the old 4 keys.
+  `status` defaults to `'open'` and `created_at` to `now()` in the database.
+- **Success (200)**: the inserted row as Supabase returns it:
+  ```json
+  {"bug_report": {"id": "uuid", "user_id": "uuid", "description": "...", "category": "other",
+                  "app_version": "1.0.0", "created_at": "...", "status": "open",
+                  "page": "/pull", "site_url": "https://...", "error_type": "no_pictures",
+                  "device": "ios 18.2"}}
+  ```
+- **Errors**:
+  | Status | Body | Cause |
+  |---|---|---|
+  | 401 | `{"detail": "Missing or malformed Authorization header."}` | no header / no `Bearer ` prefix |
+  | 401 | `{"detail": "Invalid or expired token."}` | bad signature, wrong secret, expired |
+  | 404 | `{"detail": "User not found."}` | JWT valid but the email has no `users` row (note: 404 here, not 401 as in `/auth/verify`) |
+  | 422 | FastAPI validation shape | `description`/`category` missing, a wrong type, or a field above breaking its rule |
+- **Deploy order**: apply `api/sql/20261210_bug_reports_context.sql` **before** deploying a
+  backend with these fields. Otherwise a body that sends any of the 4 new fields makes the insert
+  fail with a bare 500 (unknown column). A backend from before this change ignores the 4 fields.
+- **Untrusted input**: all body text is stored as data through the Supabase client only. It is
+  never logged and never sent to OpenAI or any LLM prompt.
+
+---
+
 # GAPS
 
 ### 1. Login — endpoint exists, serves the mobile need as-is.
