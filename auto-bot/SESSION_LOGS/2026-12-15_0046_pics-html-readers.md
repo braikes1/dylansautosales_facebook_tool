@@ -1,0 +1,332 @@
+# 2026-12-15 00:46 — Pics: read gallery photos from the page HTML, not the AI extractor
+
+Branch `fix/pics-html-readers`, cut from `main` @ `f500668`. Not pushed. Not deployed.
+Firecrawl credits used this session: **50** (10 live scrape calls × 5 credits). No other paid calls.
+
+## 1. Task
+
+Stop using Firecrawl's AI extractor (`src=llm-extract`) for the picture list when the page HTML
+already lists the photos. Read them from the `rawHtml` Firecrawl already returns, like the Dealer.com
+`wisVehicle` fix does. Order of readers: DealerOn, then Cars Commerce, then Southeast Toyota. The AI list
+is the last fallback. Page order, no duplicates, no stock images of other cars, only well-formed URLs.
+Add a log line per pull and a warning when a reader finds fewer photos than the page shows.
+Dealer.com and all other sites unchanged. Background: `docs/PICS_DIAG_REPORT.md`.
+
+## Orient
+
+- Started on `main`, last commit `f500668` (Document POST /bugs in ENDPOINT_CONTRACT.md).
+- `git --no-pager branch -a --contains 61b4fd5` → only `fix/non-dealercom-gallery`. **Not on main.**
+- The 10 Firecrawl responses saved during the 2026-12-14 diagnosis were on disk at
+  `C:\Users\NOBRAIKES\AppData\Local\Temp\claude\s\916430365843\scratchpad\data\r{1,2}_{0..4}_fc.json`
+  (about 14 MB). They are **not** in the repo (third-party HTML, 14 MB), and that temp folder can be
+  cleared by a reboot.
+- `git switch -c fix/pics-html-readers main`, then `git cherry-pick 61b4fd5` → applied cleanly as
+  `96dbef5` (DealerOn reader + its 9 tests + its 2026-10-06 session log).
+
+## 2. Files changed and why
+
+| File | Change | Why |
+|---|---|---|
+| `api/main.py` | `_extract_dealeron_gallery` (from the cherry-pick): same single pass now also reads `data-image-count`; dedupes per (type, number) instead of per raw path string; every URL goes through `_is_wellformed_photo_url`; returns `(photos, declared_count)` | warning needs the page's count; "remove duplicates"; "well-formed URLs" |
+| `api/main.py` | New `_is_wellformed_photo_url(url, expected_host)` | https only, exact expected host, no `user@`, port 443 or none, RFC 3986 characters only, valid `%XX` |
+| `api/main.py` | New `_read_slotted_gallery` (one regex pass) used by new `_extract_carscommerce_gallery` and `_extract_setoyota_gallery` | the two new platforms share one shape: VIN in an absolute URL on one photo host, numbered gallery slides |
+| `api/main.py` | `_HTML_PHOTO_READERS` tuple and the image block in `scrape_url` | Dealer.com first (unchanged), then the three readers in order, then the untouched AI fallback; new `[gallery]` log line and `[gallery] WARNING` line |
+| `api/main.py` | `from typing import … Tuple` | return type annotations |
+| `api/test_scrape_endpoints.py` | 17 new tests (DealerOn ×4, Cars Commerce ×9, Toyota ×2, log line ×2) + `_cc_html` / `_set_html` fixtures modelled on the real pages | cover counts, page order, thumbnails, stock images, other VINs, malformed URLs, no-VIN fallback, reader order, warning, log line, Dealer.com priority |
+| `docs/PICS_DIAG_REPORT.md` | added to git (written 2026-12-14, unchanged) | code comments point at it |
+| `SESSION_LOGS/2026-12-15_0046_pics-html-readers.md` | this log | CLAUDE.md |
+
+Not touched: Firecrawl request (`fc_payload`, `maxAge`, `proxy`, `waitFor`, timeout, schema),
+`_extract_dealercom_gallery` (byte-identical), `_is_likely_non_vehicle_image`, the AI fallback filter,
+the existing `[scrape_url] … (src=…)` log line (only new `src` values appear), `.env`, deploy settings.
+No new dependencies.
+
+New `src=` labels: `dealeron-inventoryphotos` (from the cherry-pick), `cars-commerce`, `setoyota-portphotos`.
+
+## 3. Verify output
+
+### Baseline before my edits (main + cherry-pick), full suite
+
+```
+2 failed, 198 passed, 227 warnings, 14 errors in 7.15s
+```
+(the 2 failures are `test_usage_status.py`, the 14 errors are `test_usage_concurrency.py` needing a local
+Postgres — both pre-existing, documented in FIRECRAWL_V2_REPORT.md and earlier VERIFY logs)
+
+### Step 1 + 2 — offline replay of the 10 saved responses through the real `scrape_url()` (no network)
+
+`replay.py` swaps `api.main.requests` for a stub returning the saved JSON, calls `main.scrape_url()`,
+then checks, independently of main.py's own code: count, duplicates (same picture at any size), stock/other-car
+images, well-formed (RFC 3986 chars, https, host = page host or the platform photo host, URL or its path
+present verbatim in the page HTML, no `%20`/spaces), and page order (first appearance in the HTML).
+
+```
+PASS r1 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   31.2ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24 | url=https://www.bramanmiami.com/inventory/used-2022-mercedes-be
+      log: [scrape_url] url=https://www.bramanmiami.com/inventory/used-2022-mercedes-benz-s-class-maybach-s-580-4matic�-4d-sedan-w1k6x7gb3na111896/ | vehicle=2022 Mercedes-Benz S-Cl
+PASS r1 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True   34.2ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=30 page_shows=30 tried=dealeron-inventoryphotos:30 | url=https://www.autonationchevroletcoralgables.com/used-South+Miami-
+      log: [scrape_url] url=https://www.autonationchevroletcoralgables.com/used-South+Miami-2021-Cadillac-CT5-Luxury-1G6DW5RK9M0129915 | vehicle=2021 Cadillac CT5 | images=30 (src=d
+PASS r1 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  107.7ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24 | url=https://www.greenacresnissan.com/inventory/new-2026-nissan-
+      log: [scrape_url] url=https://www.greenacresnissan.com/inventory/new-2026-nissan-rogue-sv-fwd-crossover-5n1bt3ba2tc892841/ | vehicle=2026 Nissan Rogue SV | images=24 (src=cars
+PASS r1 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   14.9ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=11 page_shows=11 tried=dealeron-inventoryphotos:11 | url=https://www.doralkia.com/new-Miami-2025-Kia-K4-LXS-3KPFT4DE0SE10
+      log: [scrape_url] url=https://www.doralkia.com/new-Miami-2025-Kia-K4-LXS-3KPFT4DE0SE102438 | vehicle=2025 Kia K4 | images=11 (src=dealeron-inventoryphotos) 
+PASS r1 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  131.9ms
+      log: [gallery] reader=setoyota-portphotos photos=33 page_shows=33 tried=dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:33 | url=https://www.toyotaofhollywood.c
+      log: [scrape_url] url=https://www.toyotaofhollywood.com/vehicle/New/2025/Toyota/Tacoma/3TYLB5JN8ST062071/ | vehicle=2025 Toyota Tacoma | images=33 (src=setoyota-portphotos) 
+PASS r2 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   32.0ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24 | url=https://www.bramanmiami.com/inventory/used-2022-mercedes-be
+      log: [scrape_url] url=https://www.bramanmiami.com/inventory/used-2022-mercedes-benz-s-class-maybach-s-580-4matic�-4d-sedan-w1k6x7gb3na111896/ | vehicle=2022 Mercedes-Benz Mayb
+PASS r2 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True   31.9ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=30 page_shows=30 tried=dealeron-inventoryphotos:30 | url=https://www.autonationchevroletcoralgables.com/used-South+Miami-
+      log: [scrape_url] url=https://www.autonationchevroletcoralgables.com/used-South+Miami-2021-Cadillac-CT5-Luxury-1G6DW5RK9M0129915 | vehicle=2021 Cadillac CT5 | images=30 (src=d
+PASS r2 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   64.8ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24 | url=https://www.greenacresnissan.com/inventory/new-2026-nissan-
+      log: [scrape_url] url=https://www.greenacresnissan.com/inventory/new-2026-nissan-rogue-sv-fwd-crossover-5n1bt3ba2tc892841/ | vehicle=2026 Nissan Rogue | images=24 (src=cars-co
+PASS r2 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   15.0ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=11 page_shows=11 tried=dealeron-inventoryphotos:11 | url=https://www.doralkia.com/new-Miami-2025-Kia-K4-LXS-3KPFT4DE0SE10
+      log: [scrape_url] url=https://www.doralkia.com/new-Miami-2025-Kia-K4-LXS-3KPFT4DE0SE102438 | vehicle=2025 Kia K4 | images=11 (src=dealeron-inventoryphotos) 
+PASS r2 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  129.8ms
+      log: [gallery] reader=setoyota-portphotos photos=33 page_shows=33 tried=dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:33 | url=https://www.toyotaofhollywood.c
+      log: [scrape_url] url=https://www.toyotaofhollywood.com/vehicle/New/2025/Toyota/Tacoma/3TYLB5JN8ST062071/ | vehicle=2025 Toyota Tacoma | images=33 (src=setoyota-portphotos) 
+ALL PASS
+```
+(The `�` is the `®` in the Braman URL printed to a cp1252 console. The URL itself is unchanged.)
+For comparison, the same 10 responses gave 24, 30, 10, 11, 18 / 25, 30, 26, 11, 5 through the AI extractor.
+
+### Scrape test file
+
+```
+79 passed, 1 warning in 1.56s
+```
+(62 before + 17 new.) Mutation check: with the Cars Commerce and Toyota readers switched off in memory,
+8 of the 13 new reader/log tests fail and the 5 that test fallback and Dealer.com priority still pass:
+
+```
+FAILED api/test_scrape_endpoints.py::TestScrapeUrlCarsCommerceGallery::test_full_gallery_in_page_order
+FAILED api/test_scrape_endpoints.py::TestScrapeUrlCarsCommerceGallery::test_thumbnail_copy_is_replaced_by_full_size_in_place
+FAILED api/test_scrape_endpoints.py::TestScrapeUrlCarsCommerceGallery::test_stock_images_and_other_cars_are_excluded
+FAILED api/test_scrape_endpoints.py::TestScrapeUrlCarsCommerceGallery::test_warns_when_a_slide_has_no_readable_photo
+FAILED api/test_scrape_endpoints.py::TestScrapeUrlCarsCommerceGallery::test_malformed_and_non_https_copies_are_rejected
+FAILED api/test_scrape_endpoints.py::TestScrapeUrlSetoyotaGallery::test_full_gallery_high_and_low_kept_oem_slides_dropped
+FAILED api/test_scrape_endpoints.py::TestScrapeUrlSetoyotaGallery::test_other_vehicles_photos_are_excluded
+FAILED api/test_scrape_endpoints.py::TestScrapeUrlGalleryLogLine::test_llm_fallback_logs_every_reader_tried
+8 failed, 5 passed, 66 deselected, 1 warning in 0.19s
+```
+
+### Step 3 — Dealer.com tests, untouched `main` vs this branch
+
+```
+== main (f500668):
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_wisvehicle_blob_supplies_the_full_gallery
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_pages_without_the_blob_fall_back_to_llm_images
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_missing_rawhtml_entirely_falls_back_to_llm_images
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_non_http_llm_image_entries_are_dropped
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_gallery_host_is_not_pinned
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_duplicate_gallery_uris_are_collapsed_in_order
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_a_longer_images_array_before_wisvehicle_is_ignored
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_a_longer_images_array_beyond_the_window_after_wisvehicle_is_ignored
+8 passed, 45 deselected in 1.27s
+== fix/pics-html-readers:
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_wisvehicle_blob_supplies_the_full_gallery
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_pages_without_the_blob_fall_back_to_llm_images
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_missing_rawhtml_entirely_falls_back_to_llm_images
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_non_http_llm_image_entries_are_dropped
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_gallery_host_is_not_pinned
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_duplicate_gallery_uris_are_collapsed_in_order
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_a_longer_images_array_before_wisvehicle_is_ignored
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGallery::test_a_longer_images_array_beyond_the_window_after_wisvehicle_is_ignored
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlDealerOnGallery::test_dealercom_blob_still_wins_when_both_are_present
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlCarsCommerceGallery::test_dealercom_blob_still_wins
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGalleryLogLine::test_llm_fallback_logs_every_reader_tried
+PASSED api/test_scrape_endpoints.py::TestScrapeUrlGalleryLogLine::test_dealercom_logs_without_running_the_new_readers
+12 passed, 67 deselected in 1.21s
+worktree removed
+== diff of _extract_dealercom_gallery main..working tree:
+IDENTICAL
+```
+(`main` was run in a temporary detached worktree in the session scratchpad, removed afterwards.)
+The live Dealer.com canaries (Taverna 36, Mercedes Tampa 37, `api/live_smoke.py`) were **not** run:
+they are extra Firecrawl calls beyond the 10 approved.
+
+### Step 4 — full backend suite after the change
+
+```
+FAILED api/test_usage_status.py::TestUsageStatus::test_healthy_subscriber_reports_ok_and_remaining
+FAILED api/test_usage_status.py::TestUsageStatus::test_exhausted_allowance_reports_quota_exhausted
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_three_concurrent_scrubs_against_one_unit_grant_exactly_one
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_naive_implementation_overgrants_proving_the_test_detects_it
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_allowance_exhausts_then_credits_take_over
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_credits_not_touched_when_not_allowed
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_same_request_id_replays_instead_of_double_charging
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_concurrent_retries_of_one_request_id_charge_once
+ERROR api/test_usage_concurrency.py::TestGrant::test_purchase_adds_credits_and_writes_a_ledger_row
+ERROR api/test_usage_concurrency.py::TestGrant::test_replayed_stripe_event_does_not_double_grant
+ERROR api/test_usage_concurrency.py::TestGrant::test_three_concurrent_deliveries_of_one_event_grant_once
+ERROR api/test_usage_concurrency.py::TestGrant::test_granted_credits_are_immediately_spendable
+ERROR api/test_usage_concurrency.py::TestGrant::test_unknown_user_is_not_granted
+ERROR api/test_usage_concurrency.py::TestGrant::test_non_positive_units_raise
+ERROR api/test_usage_concurrency.py::TestRefund::test_refund_returns_allowance_and_is_not_repeatable
+ERROR api/test_usage_concurrency.py::TestRefund::test_refund_returns_credits_to_balance
+2 failed, 215 passed, 261 warnings, 14 errors in 7.21s
+```
+Baseline 2 failed / 198 passed / 14 errors → 2 failed / 215 passed / 14 errors: +17 passes (the new
+tests), the same pre-existing 2 failures and 14 errors, **zero new failures**.
+
+### Step 5 — live, 2 runs per page, real `scrape_url()` (10 Firecrawl calls, 50 credits)
+
+Firecrawl request unchanged (`maxAge 0`, `proxy basic`, `waitFor 5000` on Toyota only).
+
+```
+l1 {'i': 0, 'secs': 18.5, 'endpoint_status': 200, 'detail': '', 'firecrawl_http': 200, 'page_status': 200, 'proxy': 'basic', 'credits': 5, 'src': 'cars-commerce', 'n_images': 24}
+l1 {'i': 1, 'secs': 25.2, 'endpoint_status': 200, 'detail': '', 'firecrawl_http': 200, 'page_status': 200, 'proxy': 'basic', 'credits': 5, 'src': 'dealeron-inventoryphotos', 'n_images': 30}
+l1 {'i': 2, 'secs': 18.6, 'endpoint_status': 200, 'detail': '', 'firecrawl_http': 200, 'page_status': 200, 'proxy': 'basic', 'credits': 5, 'src': 'cars-commerce', 'n_images': 24}
+l1 {'i': 3, 'secs': 13.0, 'endpoint_status': 200, 'detail': '', 'firecrawl_http': 200, 'page_status': 200, 'proxy': 'basic', 'credits': 5, 'src': 'dealeron-inventoryphotos', 'n_images': 11}
+l1 {'i': 4, 'secs': 15.6, 'endpoint_status': 200, 'detail': '', 'firecrawl_http': 200, 'page_status': 200, 'proxy': 'basic', 'credits': 5, 'src': 'setoyota-portphotos', 'n_images': 33}
+l2 {'i': 0, 'secs': 18.1, 'endpoint_status': 200, 'detail': '', 'firecrawl_http': 200, 'page_status': 200, 'proxy': 'basic', 'credits': 5, 'src': 'cars-commerce', 'n_images': 24}
+l2 {'i': 1, 'secs': 16.8, 'endpoint_status': 200, 'detail': '', 'firecrawl_http': 200, 'page_status': 200, 'proxy': 'basic', 'credits': 5, 'src': 'dealeron-inventoryphotos', 'n_images': 30}
+l2 {'i': 2, 'secs': 23.9, 'endpoint_status': 200, 'detail': '', 'firecrawl_http': 200, 'page_status': 200, 'proxy': 'basic', 'credits': 5, 'src': 'cars-commerce', 'n_images': 24}
+l2 {'i': 3, 'secs': 11.1, 'endpoint_status': 200, 'detail': '', 'firecrawl_http': 200, 'page_status': 200, 'proxy': 'basic', 'credits': 5, 'src': 'dealeron-inventoryphotos', 'n_images': 11}
+l2 {'i': 4, 'secs': 12.4, 'endpoint_status': 200, 'detail': '', 'firecrawl_http': 200, 'page_status': 200, 'proxy': 'basic', 'credits': 5, 'src': 'setoyota-portphotos', 'n_images': 33}
+```
+
+Checked against each live page's own HTML, then every URL downloaded (iPhone user agent):
+
+```
+l1 0 real 24 returned 24 unique 24 dupes 0 sizes {'full': 24} unknown(stock/other) 0 not_verbatim 0 missing 0
+l1 1 real 30 returned 30 unique 30 dupes 0 sizes {'full': 30} unknown(stock/other) 0 not_verbatim 0 missing 0
+l1 2 real 24 returned 24 unique 24 dupes 0 sizes {'full': 24} unknown(stock/other) 0 not_verbatim 0 missing 0
+l1 3 real 11 returned 11 unique 11 dupes 0 sizes {'full': 11} unknown(stock/other) 0 not_verbatim 0 missing 0
+l1 4 real 33 returned 33 unique 33 dupes 0 sizes {'full': 33} unknown(stock/other) 0 not_verbatim 0 missing 0
+   l1 0 [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24 | url=https://www.bramanmiami.com/inventory/u
+   l1 1 [gallery] reader=dealeron-inventoryphotos photos=30 page_shows=30 tried=dealeron-inventoryphotos:30 | url=https://www.autonationchevroletcoralgables.c
+   l1 2 [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24 | url=https://www.greenacresnissan.com/invent
+   l1 3 [gallery] reader=dealeron-inventoryphotos photos=11 page_shows=11 tried=dealeron-inventoryphotos:11 | url=https://www.doralkia.com/new-Miami-2025-Kia-
+   l1 4 [gallery] reader=setoyota-portphotos photos=33 page_shows=33 tried=dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:33 | url=https://www
+l2 0 real 24 returned 24 unique 24 dupes 0 sizes {'full': 24} unknown(stock/other) 0 not_verbatim 0 missing 0
+l2 1 real 30 returned 30 unique 30 dupes 0 sizes {'full': 30} unknown(stock/other) 0 not_verbatim 0 missing 0
+l2 2 real 24 returned 24 unique 24 dupes 0 sizes {'full': 24} unknown(stock/other) 0 not_verbatim 0 missing 0
+l2 3 real 11 returned 11 unique 11 dupes 0 sizes {'full': 11} unknown(stock/other) 0 not_verbatim 0 missing 0
+l2 4 real 33 returned 33 unique 33 dupes 0 sizes {'full': 33} unknown(stock/other) 0 not_verbatim 0 missing 0
+   l2 0 [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24 | url=https://www.bramanmiami.com/inventory/u
+   l2 1 [gallery] reader=dealeron-inventoryphotos photos=30 page_shows=30 tried=dealeron-inventoryphotos:30 | url=https://www.autonationchevroletcoralgables.c
+   l2 2 [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24 | url=https://www.greenacresnissan.com/invent
+   l2 3 [gallery] reader=dealeron-inventoryphotos photos=11 page_shows=11 tried=dealeron-inventoryphotos:11 | url=https://www.doralkia.com/new-Miami-2025-Kia-
+   l2 4 [gallery] reader=setoyota-portphotos photos=33 page_shows=33 tried=dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:33 | url=https://www
+0 https://www.bramanmiami.com/inventory/used-2022-mercedes-ben -> {(200, 'image/webp'): 24}
+1 https://www.autonationchevroletcoralgables.com/used-South+Mi -> {(200, 'image/jpeg'): 30}
+2 https://www.greenacresnissan.com/inventory/new-2026-nissan-r -> {(200, 'image/webp'): 24}
+3 https://www.doralkia.com/new-Miami-2025-Kia-K4-LXS-3KPFT4DE0 -> {(200, 'image/jpeg'): 11}
+4 https://www.toyotaofhollywood.com/vehicle/New/2025/Toyota/Ta -> {(200, 'image/jpeg'): 33}
+0 https://www.bramanmiami.com/inventory/used-2022-mercedes-ben -> {(200, 'image/webp'): 24}
+1 https://www.autonationchevroletcoralgables.com/used-South+Mi -> {(200, 'image/jpeg'): 30}
+2 https://www.greenacresnissan.com/inventory/new-2026-nissan-r -> {(200, 'image/webp'): 24}
+3 https://www.doralkia.com/new-Miami-2025-Kia-K4-LXS-3KPFT4DE0 -> {(200, 'image/jpeg'): 11}
+4 https://www.toyotaofhollywood.com/vehicle/New/2025/Toyota/Ta -> {(200, 'image/jpeg'): 33}
+```
+All 244 returned URLs: HTTP 200, `image/*`. The warning never fired (correct: every reader found what
+the page shows). Mazda page skipped (no URL).
+
+Firecrawl settings untouched, checked on the diff:
+```
+Firecrawl-related lines changed:
++# this needs no FireCrawl waitFor/option change — nothing changes for any
++# waitFor via _JS_RENDER_DOMAINS). Photos:
+```
+(both are comment lines.)
+
+## 4. Decisions
+
+1. **URL validation applies to reader output only, not to the AI fallback.** The task asks both for
+   "every returned URL well-formed" and "all other sites exactly as before". Validating the AI list too
+   would change other sites (e.g. drop `http://` photos they get today). So the AI fallback is
+   byte-identical, and it can still return a damaged URL (like the `automation…` typo from the
+   diagnosis) on sites with no reader. Flagged under needs review.
+2. **"The page shows" = gallery slides minus slides that clearly show something else.**
+   DealerOn declares the car's own count (`data-image-count`). Cars Commerce and Toyota declare only the
+   whole slider, and that includes stock slides (Greenacres 26 = 24 + 2 Nissan stock images; Toyota 58 =
+   33 + 25 OEM marketing slides). Comparing against the raw total would warn on every pull of those pages.
+   So a slide is subtracted only when its image is positively another picture (stock path or another
+   host). A placeholder or unreadable slide still counts, so a real lazy-load shortfall still warns.
+   Read in the same single regex pass.
+3. **The new readers require a VIN** (from the request or URL). Without one they return nothing and the
+   page goes to the next reader / AI fallback as before. The DealerOn reader keeps its tested no-VIN rule
+   (largest photo set).
+4. **DealerOn order stays numeric (ip 1..n, then sp).** On all 10 saved pages this equals page order
+   (`page_order=True` above), and the existing tests pin it.
+5. **Toyota High and Low are both kept.** Same 1024×768 size, different camera heights: different photos.
+   This matches the 33 the page shows.
+6. **A thumbnail-only first appearance is upgraded in place** to the full-size URL when the page has
+   one, so photo 1 stays first (Cars Commerce lists photo 1 first as an `og:image` thumbnail).
+7. **New `[gallery]` log line kept separate** from the existing `[scrape_url] … (src=…)` line, so
+   anything reading that line is unaffected. It also lists every reader tried with its count.
+8. **Dealer.com pages skip the new readers entirely** (`tried=-`), so they cost no extra parsing.
+9. Each new reader is one `finditer` over the HTML (O(n)). Measured 15–132 ms per pull on 1–2.4 MB pages.
+10. `docs/PICS_DIAG_REPORT.md` is committed with this change because the new code comments point to it.
+
+## 5. Problems
+
+- **My first mutation check was invalid.** It imported `api.main` before the test file set its dummy
+  `JWT_SECRET`, so every request was a 401 and all 13 tests "failed" for the wrong reason
+  (`KeyError: 'images'`). Re-ran with the test env set first; the valid result is above.
+- **The repo's post-commit hook ran on the cherry-pick commit.** `.git/hooks/post-commit` +
+  `.verify.conf` start a headless Claude verifier on every commit. It re-ran the test suite (rewriting the
+  tracked `api/__pycache__/main.cpython-310.pyc`, which was already modified before this session) and
+  wrote `SESSION_LOGS/2026-12-15_0035_96dbef5_VERIFY.md` (verdict BLOCKED: no `ACCEPTANCE.md`). Neither
+  file is committed here. The hook will run again on this commit.
+- The page-declared slider totals include stock slides (decision 2).
+
+## 6. Needs review
+
+- **Platforms, not single dealers.** The Cars Commerce reader applies to every Cars Commerce /
+  DealerInspire VDP and the Toyota reader to every page carrying `portphotos.setoyota.com` photos of the
+  VIN (all Southeast Toyota dealers not on Dealer.com). Verified live on 2 + 2 + 1 dealers only.
+  If a platform changes its markup, the reader returns 0 and the AI fallback takes over as today (fail safe).
+- **A reader that finds only a few photos still wins over the AI list** (as the task specifies: the AI
+  list is used only when every reader returns zero). Checked by hand: a Cars Commerce page whose slides
+  are all placeholders and whose only photo is the `og:image` thumbnail returns 1 photo, with
+  `[gallery] WARNING … found 1 photos but the page shows 3`. On the pages tested the whole gallery is
+  in the HTML, so this did not happen. If a site ever moves its gallery to JavaScript-only, users
+  would get 1 photo where the AI list might have given several. The warning is the signal to watch.
+  Possible later rule (your call): fall back to the AI list when a reader finds fewer than half of what
+  the page shows.
+- **The AI fallback is unchanged** and can still return partial lists or damaged URLs on other platforms
+  (decision 1). Coconut Creek Mazda (10 of ~60) is still untested: send its URL.
+- **Bigger results.** Pages on these platforms now return full galleries (e.g. Toyota 33 instead of
+  2–18) and DealerOn returns full-size originals (about 216–330 KB each instead of 800-px copies).
+  More photos per pull also means more photos a user could choose to scrub (scrub is metered per photo).
+- **Dealer.com live canaries not re-run** (not in the approved 10 calls). Code path is byte-identical and
+  its tests pass identically on main and this branch.
+- The 10 saved Firecrawl responses live only in a temp folder. If you want them as permanent test fixtures,
+  they would need trimming (14 MB of third-party HTML) first.
+- Merging: this branch contains the cherry-pick (`96dbef5`) of `61b4fd5`. `fix/non-dealercom-gallery`
+  is untouched and can be deleted after merge.
+
+**"Download failed" (not fixed here, notes only):** in 10 live pulls nothing failed and all 244 photo
+URLs downloaded. On the three covered platforms the photo URLs now come straight from the page and are
+validated, so the one confirmed path from the diagnosis (the AI rewriting a host to `automation…`, which
+iPull reports as "couldn't be saved") can no longer happen there. It can still happen on other sites.
+Pull times today were 11–25 s (the diagnosis saw up to 49 s against the 60 s timeout).
+
+## Lesson
+
+The non-obvious risk was the warning. "Fewer photos than the page shows" sounds like one comparison, but
+two of the three platforms count stock images in their gallery total. A warning built on that total would
+fire on every Greenacres and Toyota pull, and a warning that always fires teaches everyone to ignore the
+one time it matters. Check what a page's own number actually counts before alerting on it.
+
+**Try writing yourself:** a test in `TestScrapeUrlCarsCommerceGallery` for a page whose gallery slides
+are all placeholders and whose only photo is the `og:image` thumbnail. `_cc_html(0, placeholder_slides=3)`
+builds it. Assert what really happens today (checked by hand): 1 photo comes back (the thumbnail) and
+the log says `[gallery] WARNING reader=cars-commerce found 1 photos but the page shows 3`. Writing it
+pins down the risk in "Needs review" below, so a later change to it is deliberate.
+
+## 7. Next task
+
+1. Review and merge `fix/pics-html-readers` into `main`, then a manual Render deploy. After it, run
+   `api/live_smoke.py` (billed) to confirm Dealer.com canaries.
+2. Send the Coconut Creek Mazda CX-90 URL so its platform can be checked (it may need its own reader).
+3. "Download failed": a device test saving Braman/Greenacres `.webp` photos in iPull, and catching
+   `requests` timeouts as 502 instead of a bare 500 (separate task).

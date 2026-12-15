@@ -562,6 +562,192 @@ class TestScrapeUrlDealerOnGallery:
         assert r.json()["images"] == ["https://cdn.example/car1.jpg",
                                       "https://cdn.example/car2.jpg"]
 
+    def test_warns_when_fewer_photos_than_the_page_declares(self, client, capsys):
+        """The hero counter says 12; only 10 photos are in the HTML."""
+        html = ('<div class="hero-carousel__image-counter" data-image-count="12"></div>'
+                + _dealeron_html(10, 0))
+        r, _ = _scrape(client, _fc_response(raw_html=html))
+        assert len(r.json()["images"]) == 10
+        out = capsys.readouterr().out
+        assert "[gallery] reader=dealeron-inventoryphotos photos=10 page_shows=12" in out
+        assert "[gallery] WARNING reader=dealeron-inventoryphotos found 10 photos but the page shows 12" in out
+
+    def test_no_warning_when_the_count_matches(self, client, capsys):
+        html = '<div data-image-count="10"></div>' + _dealeron_html(10, 0)
+        _scrape(client, _fc_response(raw_html=html))
+        out = capsys.readouterr().out
+        assert "page_shows=10" in out
+        assert "WARNING" not in out
+
+    def test_same_photo_in_different_case_is_one_photo(self, client):
+        html = _dealeron_html(3, 0) + _dealeron_html(3, 0, vin=VIN_IN_URL.upper())
+        assert len(_scrape(client, _fc_response(raw_html=html))[0].json()["images"]) == 3
+
+    def test_non_https_page_falls_back_rather_than_returning_http_photos(self, client):
+        """Photo URLs are built from the page's origin; only https is accepted."""
+        r, _ = _scrape(client, _fc_response(raw_html=_dealeron_html(4, 0)),
+                       url=VIN_URL.replace("https://", "http://"))
+        assert r.json()["images"] == ["https://cdn.example/car1.jpg",
+                                      "https://cdn.example/car2.jpg"]
+
+
+# ---------------------------------------------------------------------------
+# /fb/scrape_url — Cars Commerce (DealerInspire) and Southeast Toyota galleries
+# ---------------------------------------------------------------------------
+
+def _cc_photo(i, vin=VIN_IN_URL, thumb=False):
+    h = "%032x" % (0xabc000 + i)
+    return ("https://vehicle-images.carscommerce.inc/b290-110012849/%s/%s%s.webp"
+            % (vin, "thumbnails/large/" if thumb else "", h))
+
+
+def _cc_html(n=24, vin=VIN_IN_URL, stock_slides=0, placeholder_slides=0, others=()):
+    """A Cars Commerce VDP as the reader sees it: an og:image thumbnail first,
+    then lazy gallery slides (data-src) numbered vehicle-image-N, generic
+    stock-image slides at the end, and a similar-vehicles card per other VIN.
+    Mirrors greenacresnissan.com (24 photos + 2 stock slides = 26)."""
+    parts = ['<meta property="og:image" content="%s">' % _cc_photo(1, vin, thumb=True)]
+    slot = 0
+    for i in range(1, n + 1):
+        slot += 1
+        parts.append('<img src="data:image/gif;base64,R0lGOD" data-src="%s" '
+                     'srcset="%s?w=400 400w" data-testid="vehicle-image-%d">'
+                     % (_cc_photo(i, vin), _cc_photo(i, vin), slot))
+    for i in range(stock_slides):
+        slot += 1
+        parts.append('<img data-src="https://vehicle-images.carscommerce.inc/stock-images/'
+                     'nissan/%032x.webp" data-testid="vehicle-image-%d">' % (0xdef000 + i, slot))
+    for _ in range(placeholder_slides):
+        slot += 1
+        parts.append('<img src="data:image/gif;base64,R0lGOD" data-testid="vehicle-image-%d">' % slot)
+    for other in others:
+        parts.append('<img src="%s">' % _cc_photo(1, other))
+    return "<html><body>" + "".join(parts) + "</body></html>"
+
+
+def _set_photo(name, vin=VIN_IN_URL):
+    return ("https://portphotos.setoyota.com/portphoto/Processed/75442025/%s/%s_1024x768_%s_x.Jpeg"
+            % (vin, name, vin))
+
+
+def _set_html(angles=16, vin=VIN_IN_URL, oem_slides=25):
+    """A Southeast Toyota VDP slider: High + Low per angle, one interior, then
+    OEM marketing slides on another host. Mirrors toyotaofhollywood.com
+    (33 own photos in a 58-slide slider)."""
+    names = []
+    for a in range(angles):
+        names += ["Exterior/%d/High" % (a * 22), "Exterior/%d/Low" % (a * 22)]
+    urls = [_set_photo(n, vin) for n in names]
+    urls.append("https://portphotos.setoyota.com/portphoto/Processed/75442025/%s/"
+                "Interior/INT_Interior_%s_y.Jpeg" % (vin, vin))
+    parts, slot = [], 0
+    for u in urls:
+        slot += 1
+        parts.append('<img src="%s" data-src="%s" id="vdp-slider-img-%d">' % (u, u, slot))
+    for k in range(oem_slides):
+        slot += 1
+        u = "https://delivery-p1.adobeaemcloud.com/adobe/assets/urn:aaid:%d/as/image.png?width=1920" % k
+        parts.append('<img src="%s" data-src="%s" id="vdp-slider-img-%d">' % (u, u, slot))
+    return "<html><body>" + "".join(parts) + "</body></html>", urls
+
+
+class TestScrapeUrlCarsCommerceGallery:
+
+    def test_full_gallery_in_page_order(self, client):
+        r, _ = _scrape(client, _fc_response(raw_html=_cc_html(24)))
+        imgs = r.json()["images"]
+        assert imgs == [_cc_photo(i) for i in range(1, 25)]
+
+    def test_thumbnail_copy_is_replaced_by_full_size_in_place(self, client):
+        """Photo 1 first appears as the og:image thumbnail; it stays first but
+        as the full-size URL, and is not counted twice."""
+        imgs = _scrape(client, _fc_response(raw_html=_cc_html(3)))[0].json()["images"]
+        assert imgs[0] == _cc_photo(1)
+        assert not any("thumbnails/" in u for u in imgs)
+        assert len(imgs) == 3
+
+    def test_stock_images_and_other_cars_are_excluded(self, client, capsys):
+        html = _cc_html(24, stock_slides=2, others=("5N1BT3BA2TC892841",))
+        imgs = _scrape(client, _fc_response(raw_html=html))[0].json()["images"]
+        assert len(imgs) == 24
+        assert all(VIN_IN_URL in u and "stock-images" not in u for u in imgs)
+        out = capsys.readouterr().out
+        # 26 slides, 2 of them stock: the page shows 24 of this car.
+        assert "[gallery] reader=cars-commerce photos=24 page_shows=24" in out
+        assert "WARNING" not in out
+
+    def test_warns_when_a_slide_has_no_readable_photo(self, client, capsys):
+        """A lazy slide with only a placeholder still counts as a photo the
+        page shows, so a shortfall is reported rather than hidden."""
+        _scrape(client, _fc_response(raw_html=_cc_html(10, placeholder_slides=2)))
+        out = capsys.readouterr().out
+        assert "[gallery] WARNING reader=cars-commerce found 10 photos but the page shows 12" in out
+
+    def test_url_without_a_vin_falls_back_to_llm_images(self, client):
+        """No VIN means no way to tell this car from the similar-vehicles cards."""
+        r, _ = _scrape(client, _fc_response(raw_html=_cc_html(5)), url=HASH_URL)
+        assert r.json()["images"] == ["https://cdn.example/car1.jpg",
+                                      "https://cdn.example/car2.jpg"]
+
+    def test_expected_vin_absent_falls_back_to_llm_images(self, client):
+        html = _cc_html(5, vin="5N1BT3BA2TC892841")
+        r, _ = _scrape(client, _fc_response(raw_html=html))
+        assert r.json()["images"] == ["https://cdn.example/car1.jpg",
+                                      "https://cdn.example/car2.jpg"]
+
+    def test_malformed_and_non_https_copies_are_rejected(self, client):
+        good = _cc_photo(1)
+        html = ('<img src="%s">' % good.replace("https://", "http://")
+                + '<img src="%s">' % good.replace("https://vehicle-images.carscommerce.inc",
+                                                    "https://user@vehicle-images.carscommerce.inc")
+                + '<img src="%s">' % good)
+        imgs = _scrape(client, _fc_response(raw_html=html))[0].json()["images"]
+        assert imgs == [good]
+
+    def test_dealercom_blob_still_wins(self, client):
+        html = _wis_html(5) + _cc_html(24)
+        imgs = _scrape(client, _fc_response(raw_html=html))[0].json()["images"]
+        assert len(imgs) == 5
+        assert all("pictures.dealer.com" in u for u in imgs)
+
+    def test_dealeron_reader_runs_before_cars_commerce(self, client, capsys):
+        html = _dealeron_html(3, 0) + _cc_html(24)
+        imgs = _scrape(client, _fc_response(raw_html=html))[0].json()["images"]
+        assert len(imgs) == 3 and all("/inventoryphotos/" in u for u in imgs)
+        assert "tried=dealeron-inventoryphotos:3 " in capsys.readouterr().out
+
+
+class TestScrapeUrlSetoyotaGallery:
+
+    def test_full_gallery_high_and_low_kept_oem_slides_dropped(self, client, capsys):
+        html, urls = _set_html()
+        imgs = _scrape(client, _fc_response(raw_html=html))[0].json()["images"]
+        assert imgs == urls and len(imgs) == 33
+        out = capsys.readouterr().out
+        assert ("[gallery] reader=setoyota-portphotos photos=33 page_shows=33 "
+                "tried=dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:33") in out
+        assert "WARNING" not in out
+
+    def test_other_vehicles_photos_are_excluded(self, client):
+        html, urls = _set_html(angles=2, oem_slides=0)
+        other, _ = _set_html(angles=3, vin="5TFLA5DB1SX123456", oem_slides=0)
+        imgs = _scrape(client, _fc_response(raw_html=html + other))[0].json()["images"]
+        assert imgs == urls
+
+
+class TestScrapeUrlGalleryLogLine:
+
+    def test_llm_fallback_logs_every_reader_tried(self, client, capsys):
+        _scrape(client, _fc_response(raw_html="<html>nothing</html>"))
+        out = capsys.readouterr().out
+        assert ("[gallery] reader=llm-extract photos=2 page_shows=unknown tried="
+                "dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:0") in out
+
+    def test_dealercom_logs_without_running_the_new_readers(self, client, capsys):
+        _scrape(client, _fc_response(raw_html=_wis_html(4)), url=HASH_URL)
+        out = capsys.readouterr().out
+        assert "[gallery] reader=wisVehicle photos=4 page_shows=unknown tried=-" in out
+
 
 # ---------------------------------------------------------------------------
 # /fb/extract_html — the fallback path
