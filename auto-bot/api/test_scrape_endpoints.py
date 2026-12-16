@@ -735,6 +735,63 @@ class TestScrapeUrlSetoyotaGallery:
         assert imgs == urls
 
 
+LLM_IMAGES = ["https://cdn.example/car1.jpg", "https://cdn.example/car2.jpg"]
+
+
+class TestScrapeUrlUnderHalfFallback:
+    """A reader that finds fewer than half of the photos the page's gallery
+    shows counts as failed, and the AI list is used. Half or more keeps it."""
+
+    @staticmethod
+    def _page(found, shows=24):
+        """A DealerOn page declaring `shows` photos with `found` in the HTML."""
+        photos = _dealeron_html(found, 0) if found else "<html><body></body></html>"
+        return '<div data-image-count="%d"></div>' % shows + photos
+
+    def test_1_of_24_falls_back_to_llm_images(self, client, capsys):
+        r, _ = _scrape(client, _fc_response(raw_html=self._page(1)))
+        assert r.json()["images"] == LLM_IMAGES
+        out = capsys.readouterr().out
+        assert ("[gallery] WARNING reader=dealeron-inventoryphotos found 1 photos, "
+                "under half of the 24 the page shows") in out
+        assert "[gallery] reader=llm-extract photos=2" in out
+        assert "tried=dealeron-inventoryphotos:1(under-half),cars-commerce:0," in out
+
+    def test_11_of_24_falls_back(self, client):
+        """The last count under half."""
+        r, _ = _scrape(client, _fc_response(raw_html=self._page(11)))
+        assert r.json()["images"] == LLM_IMAGES
+
+    def test_12_of_24_keeps_the_reader(self, client, capsys):
+        """Exactly half keeps the reader (and still gets the shortfall warning)."""
+        r, _ = _scrape(client, _fc_response(raw_html=self._page(12)))
+        assert len(r.json()["images"]) == 12
+        out = capsys.readouterr().out
+        assert "[gallery] reader=dealeron-inventoryphotos photos=12 page_shows=24" in out
+        assert "found 12 photos but the page shows 24" in out
+        assert "under half" not in out
+
+    def test_24_of_24_keeps_the_reader_without_a_warning(self, client, capsys):
+        r, _ = _scrape(client, _fc_response(raw_html=self._page(24)))
+        assert len(r.json()["images"]) == 24
+        assert "WARNING" not in capsys.readouterr().out
+
+    def test_0_of_24_falls_back(self, client, capsys):
+        """The existing zero rule, unchanged: no under-half warning needed."""
+        r, _ = _scrape(client, _fc_response(raw_html=self._page(0)))
+        assert r.json()["images"] == LLM_IMAGES
+        assert "tried=dealeron-inventoryphotos:0," in capsys.readouterr().out
+
+    def test_thumbnail_only_cars_commerce_page_falls_back(self, client, capsys):
+        """The case this rule exists for: a gallery loaded only by JavaScript
+        leaves 24 placeholder slides and one og:image thumbnail in the HTML."""
+        html = _cc_html(0, placeholder_slides=24)
+        r, _ = _scrape(client, _fc_response(raw_html=html))
+        assert r.json()["images"] == LLM_IMAGES
+        assert ("[gallery] WARNING reader=cars-commerce found 1 photos, "
+                "under half of the 24 the page shows") in capsys.readouterr().out
+
+
 class TestScrapeUrlGalleryLogLine:
 
     def test_llm_fallback_logs_every_reader_tried(self, client, capsys):

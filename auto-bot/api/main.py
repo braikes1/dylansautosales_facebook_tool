@@ -599,8 +599,10 @@ def _extract_setoyota_gallery(
     return _read_slotted_gallery(raw_html, _SET_SCAN_RE, _SET_PHOTO_RE, _SET_HOST, target_vin)
 
 
-# Tried in this order when the Dealer.com blob is absent. First one with photos
-# wins; if none has any, the AI extractor's list is used, exactly as before.
+# Tried in this order when the Dealer.com blob is absent. The first one that
+# finds at least half of the photos the page's gallery shows (or any photos,
+# when the page declares no count) wins; if none does, the AI extractor's list
+# is used, exactly as before.
 _HTML_PHOTO_READERS = (
     ("dealeron-inventoryphotos", _extract_dealeron_gallery),
     ("cars-commerce", _extract_carscommerce_gallery),
@@ -802,6 +804,17 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
         image_source = ""
         for name, reader in _HTML_PHOTO_READERS:
             photos, declared = reader(raw_html, body.url, target_vin)
+            if photos and declared is not None and len(photos) * 2 < declared:
+                # Under half of what the page's gallery shows: most likely the
+                # gallery isn't in the HTML (e.g. only an og:image thumbnail),
+                # so the reader counts as failed, same as finding nothing.
+                tried.append(f"{name}:{len(photos)}(under-half)")
+                print(
+                    f"[gallery] WARNING reader={name} found {len(photos)} photos, under half of "
+                    f"the {declared} the page shows; treating it as failed | url={body.url}",
+                    flush=True,
+                )
+                continue
             tried.append(f"{name}:{len(photos)}")
             if photos:
                 result["images"] = photos

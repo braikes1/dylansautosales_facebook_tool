@@ -330,3 +330,79 @@ pins down the risk in "Needs review" below, so a later change to it is deliberat
 2. Send the Coconut Creek Mazda CX-90 URL so its platform can be checked (it may need its own reader).
 3. "Download failed": a device test saving Braman/Greenacres `.webp` photos in iPull, and catching
    `requests` timeouts as 502 instead of a bare 500 (separate task).
+
+---
+
+# Follow-up (2026-12-15) — under-half fallback rule, and tests that survive a reboot
+
+Same branch. No live Firecrawl calls (0 credits).
+
+## What changed
+
+| File | Change | Why |
+|---|---|---|
+| `api/main.py` | In the reader loop of `scrape_url`: if a reader finds fewer than half of the photos the page shows (the same `page_shows` count the warning uses), log `[gallery] WARNING reader=X found N photos, under half of the M the page shows; treating it as failed` and go on as if it had found none. Exactly half or more keeps the reader. `tried=` marks it `X:N(under-half)`. | Task 1. Closes the risk listed in "Needs review" above: a Cars Commerce page with only the `og:image` thumbnail in its HTML now uses the AI list instead of returning 1 thumbnail. |
+| `api/test_scrape_endpoints.py` | 6 tests, `TestScrapeUrlUnderHalfFallback`: 1 of 24 falls back, 11 of 24 falls back, 12 of 24 keeps the reader (with the normal shortfall warning), 24 of 24 keeps it with no warning, 0 of 24 falls back, thumbnail-only Cars Commerce page (1 of 24) falls back | Task 1 |
+
+## Decisions
+
+- **"Treated as failed" works exactly like "found zero"**: the next reader is tried, then the AI list. On
+  a real page only one platform's reader matches, so in practice that means the AI list.
+- **Applies only when the page declares a count.** With no declared count there is nothing to compare
+  against, so any photos found keep the reader, as before.
+- **Task 2: nothing copied into the repo.** None of the new tests read the Temp folder. They build their
+  HTML in code (`_cc_html`, `_set_html`, `_dealeron_html`). Proved by renaming the whole Temp scratchpad
+  folder away and running them (output below).
+- **The offline replay of the 10 real pages does still need the Temp files.** They are about 14 MB, over the
+  5 MB limit, so they were not copied. After a reboot the unit tests keep working; the replay would need
+  the pages fetched again (50 credits) or trimmed fixtures.
+
+## Verify output
+
+Offline replay of the 10 saved responses through `scrape_url()` with the new rule (no network):
+
+```
+PASS r1 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   31.1ms
+PASS r1 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True   33.3ms
+PASS r1 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  105.5ms
+PASS r1 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   15.4ms
+PASS r1 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  131.3ms
+PASS r2 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   31.0ms
+PASS r2 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True   32.7ms
+PASS r2 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   63.9ms
+PASS r2 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   15.2ms
+PASS r2 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  131.3ms
+ALL PASS
+```
+
+Reader tests with the Temp folder renamed away (`scratchpad` → `scratchpad_hidden`, restored afterwards):
+
+```
+### TEMP FOLDER HIDDEN: gone
+PASSED TestScrapeUrlUnderHalfFallback::test_1_of_24_falls_back_to_llm_images
+PASSED TestScrapeUrlUnderHalfFallback::test_11_of_24_falls_back
+PASSED TestScrapeUrlUnderHalfFallback::test_12_of_24_keeps_the_reader
+PASSED TestScrapeUrlUnderHalfFallback::test_24_of_24_keeps_the_reader_without_a_warning
+PASSED TestScrapeUrlUnderHalfFallback::test_0_of_24_falls_back
+PASSED TestScrapeUrlUnderHalfFallback::test_thumbnail_only_cars_commerce_page_falls_back
+(+ the 26 other DealerOn / Cars Commerce / Toyota / log-line tests, all PASSED)
+32 passed, 53 deselected in 1.33s
+```
+
+Full backend suite, also with the Temp folder hidden:
+
+```
+FAILED api/test_usage_status.py::TestUsageStatus::test_healthy_subscriber_reports_ok_and_remaining
+FAILED api/test_usage_status.py::TestUsageStatus::test_exhausted_allowance_reports_quota_exhausted
+ERROR api/test_usage_concurrency.py  (the same 14 as before, needs a local Postgres)
+2 failed, 221 passed, 273 warnings, 14 errors in 7.15s
+```
+Before this follow-up: 2 failed, 215 passed, 14 errors. Now +6 passes (the new tests), zero new failures.
+
+## Superseded by this follow-up
+
+- "Needs review: a reader that finds only a few photos still wins over the AI list" → fixed by the rule above.
+- "Try writing yourself" above described today's 1-photo result for the thumbnail-only page; that page now
+  falls back. **New exercise instead:** a test that a page with 10 photos and **no** declared count keeps
+  the reader even though nothing can be compared. Hint: `_dealeron_html(10, 0)` has no `data-image-count`,
+  and the `[gallery]` line should say `page_shows=unknown`.
