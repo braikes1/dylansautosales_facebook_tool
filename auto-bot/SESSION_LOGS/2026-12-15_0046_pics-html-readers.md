@@ -1026,3 +1026,214 @@ photo is Toyota's (the last reader). Hint: `_set_photo("Exterior/1/High")` in an
 ## Next task
 
 Merge, update `docs/STATE.md`, deploy, then run `api/live_smoke.py` (billed) and watch the logs for `ignoring`.
+
+---
+
+# Follow-up 5 (2026-12-16): the two fixes from the fourth review
+
+Same branch. No live calls, no Firecrawl changes, no new dependencies, not pushed.
+Input: `2026-12-16_pics-html-readers_REVIEW4.md`.
+
+## What changed and why
+
+| Fix | Change in `api/main.py` | Why |
+|---|---|---|
+| 1. Blank pictures with ordinary names | Deleted line 590, `or not (_is_placeholder_name(url) or n * 2 > len(slots))`. A repeated picture now counts unless it is under `/stock-images/`. | A blank picture like `img01.png` hid a shortfall, so the AI list was never considered and photos were lost. |
+| 2. Stray photo with its own count | Removed the early return in the reader loop. All readers run and the fullest wins. The keep-the-reader check is now `len(photos) * 2 >= (declared or len(ai_photos))`. | A stray photo declaring 1 or 2 beat a full gallery. |
+
+The comment above the count and the `_pick_gallery` docstring described the old rules, so both were updated.
+
+## The two old tests
+
+- `test_marketing_picture_used_on_two_slides_is_not_counted` is now `..._is_counted_but_never_returned`. The page now
+  shows 35, not 33, and warns. It asserts that exact count and warning, and that all 33 photos still come back even with
+  a 40-photo AI list. So the accepted cost is a false warning only.
+- `test_dealeron_reader_runs_before_cars_commerce` asserted that 3 declared DealerOn photos beat 24. It now asserts that
+  DealerOn wins a 3-to-3 tie (the order still matters) and that 24 beat the 3.
+
+## New tests (8 cases)
+
+- Fix 1: 20 of 33 photo slides blanked with `img01.png`, AI list of 18, returns those 18.
+- Fix 2: stray DealerOn photo declaring 1 or 2 on Toyota, Braman and Greenacres layouts (6 cases), and a stray numbered
+  Cars Commerce slide on Toyota. The full gallery comes back with no warning.
+- All 10 new or changed cases fail on 6de0725 and pass now.
+
+## Decisions
+
+- Tests build their pages in code, as before. The saved pages are not in the repo, so the same checks were also run on
+  them from a throwaway script (output below).
+
+## Needs review
+
+1. **Fix 1 gets photos back only if the AI list has them.** With 20 of 33 blanked: r1 returns 18, but r2, l1 and l2
+   return 13, because their AI lists have 5, 0 and 0 photos of this car. All of them now log a warning.
+2. **A marketing picture used twice now gives a false shortfall warning** (accepted in the review).
+3. **A later reader can now log a false warning on a full gallery.** Example: 3 of 3 DealerOn photos plus one other
+   picture on two numbered Cars Commerce slides logs `cars-commerce found 0 photos, under half of the 2`. Photos are
+   right. Not changed, since it was not asked for.
+4. **Pages that used to end early now run all readers:** about 200 to 400 ms more on a 5 MB page.
+5. **The hostile all-`<` 5 MB page takes about 1.16 s**, over the 1 s target. It took the same on 6de0725.
+6. Still open from the review: findings 3 to 6, and the older items (`docs/STATE.md`, query string in `[scrape_url]`).
+
+## Verify output
+
+Replay `log:` lines are left out; the PASS lines are complete.
+
+```
+### REPLAY 10
+PASS r1 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   81.1ms
+PASS r1 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  288.0ms
+PASS r1 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  271.8ms
+PASS r1 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True  129.2ms
+PASS r1 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  188.5ms
+PASS r2 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   79.8ms
+PASS r2 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  267.4ms
+PASS r2 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  164.2ms
+PASS r2 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True  130.1ms
+PASS r2 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  190.5ms
+ALL PASS
+### REPLAY 20
+PASS r1 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   83.8ms
+PASS r1 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  291.5ms
+PASS r1 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  274.0ms
+PASS r1 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True  131.9ms
+PASS r1 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  192.4ms
+PASS r2 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   80.7ms
+PASS r2 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  267.6ms
+PASS r2 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  166.1ms
+PASS r2 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True  130.8ms
+PASS r2 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  190.7ms
+PASS l1 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   86.4ms
+PASS l1 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  289.7ms
+PASS l1 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  256.8ms
+PASS l1 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True  123.4ms
+PASS l1 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  194.3ms
+PASS l2 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   80.1ms
+PASS l2 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  186.5ms
+PASS l2 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  264.2ms
+PASS l2 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True  125.2ms
+PASS l2 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  191.4ms
+ALL PASS
+
+### STRAY PHOTO WITH ITS OWN COUNT
+PASS r1 Toyota     + dealeron count=1      before photos=33 src=setoyota-portphotos warnings=0
+PASS r1 Toyota     + dealeron count=1      after  photos=33 src=setoyota-portphotos warnings=0
+PASS r1 Toyota     + dealeron count=2      before photos=33 src=setoyota-portphotos warnings=0
+PASS r1 Toyota     + dealeron count=2      after  photos=33 src=setoyota-portphotos warnings=0
+PASS r1 Toyota     + cars-commerce slide 1 before photos=33 src=setoyota-portphotos warnings=0
+PASS r1 Toyota     + cars-commerce slide 1 after  photos=33 src=setoyota-portphotos warnings=0
+PASS r1 Braman     + dealeron count=1      before photos=24 src=cars-commerce warnings=0
+PASS r1 Braman     + dealeron count=1      after  photos=24 src=cars-commerce warnings=0
+PASS r1 Braman     + dealeron count=2      before photos=24 src=cars-commerce warnings=0
+PASS r1 Braman     + dealeron count=2      after  photos=24 src=cars-commerce warnings=0
+PASS r1 Greenacres + dealeron count=1      before photos=24 src=cars-commerce warnings=0
+PASS r1 Greenacres + dealeron count=1      after  photos=24 src=cars-commerce warnings=0
+PASS r1 Greenacres + dealeron count=2      before photos=24 src=cars-commerce warnings=0
+PASS r1 Greenacres + dealeron count=2      after  photos=24 src=cars-commerce warnings=0
+PASS r2 Toyota     + dealeron count=1      before photos=33 src=setoyota-portphotos warnings=0
+PASS r2 Toyota     + dealeron count=1      after  photos=33 src=setoyota-portphotos warnings=0
+PASS r2 Toyota     + dealeron count=2      before photos=33 src=setoyota-portphotos warnings=0
+PASS r2 Toyota     + dealeron count=2      after  photos=33 src=setoyota-portphotos warnings=0
+PASS r2 Toyota     + cars-commerce slide 1 before photos=33 src=setoyota-portphotos warnings=0
+PASS r2 Toyota     + cars-commerce slide 1 after  photos=33 src=setoyota-portphotos warnings=0
+PASS r2 Braman     + dealeron count=1      before photos=24 src=cars-commerce warnings=0
+PASS r2 Braman     + dealeron count=1      after  photos=24 src=cars-commerce warnings=0
+PASS r2 Braman     + dealeron count=2      before photos=24 src=cars-commerce warnings=0
+PASS r2 Braman     + dealeron count=2      after  photos=24 src=cars-commerce warnings=0
+PASS r2 Greenacres + dealeron count=1      before photos=24 src=cars-commerce warnings=0
+PASS r2 Greenacres + dealeron count=1      after  photos=24 src=cars-commerce warnings=0
+PASS r2 Greenacres + dealeron count=2      before photos=24 src=cars-commerce warnings=0
+PASS r2 Greenacres + dealeron count=2      after  photos=24 src=cars-commerce warnings=0
+PASS l1 Toyota     + dealeron count=1      before photos=33 src=setoyota-portphotos warnings=0
+PASS l1 Toyota     + dealeron count=1      after  photos=33 src=setoyota-portphotos warnings=0
+PASS l1 Toyota     + dealeron count=2      before photos=33 src=setoyota-portphotos warnings=0
+PASS l1 Toyota     + dealeron count=2      after  photos=33 src=setoyota-portphotos warnings=0
+PASS l1 Toyota     + cars-commerce slide 1 before photos=33 src=setoyota-portphotos warnings=0
+PASS l1 Toyota     + cars-commerce slide 1 after  photos=33 src=setoyota-portphotos warnings=0
+PASS l1 Braman     + dealeron count=1      before photos=24 src=cars-commerce warnings=0
+PASS l1 Braman     + dealeron count=1      after  photos=24 src=cars-commerce warnings=0
+PASS l1 Braman     + dealeron count=2      before photos=24 src=cars-commerce warnings=0
+PASS l1 Braman     + dealeron count=2      after  photos=24 src=cars-commerce warnings=0
+PASS l1 Greenacres + dealeron count=1      before photos=24 src=cars-commerce warnings=0
+PASS l1 Greenacres + dealeron count=1      after  photos=24 src=cars-commerce warnings=0
+PASS l1 Greenacres + dealeron count=2      before photos=24 src=cars-commerce warnings=0
+PASS l1 Greenacres + dealeron count=2      after  photos=24 src=cars-commerce warnings=0
+PASS l2 Toyota     + dealeron count=1      before photos=33 src=setoyota-portphotos warnings=0
+PASS l2 Toyota     + dealeron count=1      after  photos=33 src=setoyota-portphotos warnings=0
+PASS l2 Toyota     + dealeron count=2      before photos=33 src=setoyota-portphotos warnings=0
+PASS l2 Toyota     + dealeron count=2      after  photos=33 src=setoyota-portphotos warnings=0
+PASS l2 Toyota     + cars-commerce slide 1 before photos=33 src=setoyota-portphotos warnings=0
+PASS l2 Toyota     + cars-commerce slide 1 after  photos=33 src=setoyota-portphotos warnings=0
+PASS l2 Braman     + dealeron count=1      before photos=24 src=cars-commerce warnings=0
+PASS l2 Braman     + dealeron count=1      after  photos=24 src=cars-commerce warnings=0
+PASS l2 Braman     + dealeron count=2      before photos=24 src=cars-commerce warnings=0
+PASS l2 Braman     + dealeron count=2      after  photos=24 src=cars-commerce warnings=0
+PASS l2 Greenacres + dealeron count=1      before photos=24 src=cars-commerce warnings=0
+PASS l2 Greenacres + dealeron count=1      after  photos=24 src=cars-commerce warnings=0
+PASS l2 Greenacres + dealeron count=2      before photos=24 src=cars-commerce warnings=0
+PASS l2 Greenacres + dealeron count=2      after  photos=24 src=cars-commerce warnings=0
+### TOYOTA, PHOTOS BLANKED WITH AN ORDINARY NAME (img01.png), REAL AI LIST
+r1 blanked=20 of 33: photos=18 src=llm-extract warnings=1 | AI photos of this car=18
+r1 blanked=25 of 33: photos=18 src=llm-extract warnings=1 | AI photos of this car=18
+r2 blanked=20 of 33: photos=13 src=setoyota-portphotos warnings=1 | AI photos of this car=5
+r2 blanked=25 of 33: photos=8 src=setoyota-portphotos warnings=1 | AI photos of this car=5
+l1 blanked=20 of 33: photos=13 src=setoyota-portphotos warnings=2 | AI photos of this car=0
+l1 blanked=25 of 33: photos=8 src=setoyota-portphotos warnings=2 | AI photos of this car=0
+l2 blanked=20 of 33: photos=13 src=setoyota-portphotos warnings=2 | AI photos of this car=0
+l2 blanked=25 of 33: photos=8 src=setoyota-portphotos warnings=2 | AI photos of this car=0
+
+### SUITE, branch
+FAILED api/test_usage_status.py::TestUsageStatus::test_healthy_subscriber_reports_ok_and_remaining
+FAILED api/test_usage_status.py::TestUsageStatus::test_exhausted_allowance_reports_quota_exhausted
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_three_concurrent_scrubs_against_one_unit_grant_exactly_one
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_naive_implementation_overgrants_proving_the_test_detects_it
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_allowance_exhausts_then_credits_take_over
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_credits_not_touched_when_not_allowed
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_same_request_id_replays_instead_of_double_charging
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_concurrent_retries_of_one_request_id_charge_once
+ERROR api/test_usage_concurrency.py::TestGrant::test_purchase_adds_credits_and_writes_a_ledger_row
+ERROR api/test_usage_concurrency.py::TestGrant::test_replayed_stripe_event_does_not_double_grant
+ERROR api/test_usage_concurrency.py::TestGrant::test_three_concurrent_deliveries_of_one_event_grant_once
+ERROR api/test_usage_concurrency.py::TestGrant::test_granted_credits_are_immediately_spendable
+ERROR api/test_usage_concurrency.py::TestGrant::test_unknown_user_is_not_granted
+ERROR api/test_usage_concurrency.py::TestGrant::test_non_positive_units_raise
+ERROR api/test_usage_concurrency.py::TestRefund::test_refund_returns_allowance_and_is_not_repeatable
+ERROR api/test_usage_concurrency.py::TestRefund::test_refund_returns_credits_to_balance
+2 failed, 306 passed, 443 warnings, 14 errors in 7.63s
+### SUITE, main
+2 failed, 189 passed, 209 warnings, 14 errors in 7.24s
+failing names, branch vs main: identical
+
+### DEALER.COM definitions, main vs branch
+identical  _WIS_IMAGES_RE  sha256=71b7ee07453189db
+identical  _WIS_IMAGES_WINDOW  sha256=93a8b7e337f3c7bb
+identical  _WIS_VEHICLE_RE  sha256=01ec91c3b9255d73
+identical  _extract_dealercom_gallery  sha256=f715f56776784e4c
+identical  extract_json_object  sha256=a7c03eab4079a9c0
+
+### TIMING, best of 3
+5 MB page                                 now   6de0725
+real Braman repeated                    678ms     467ms
+real AutoNation repeated                649ms     263ms
+real Greenacres repeated                675ms     470ms
+real Doral Kia repeated                 665ms     268ms
+real Toyota repeated                    690ms     689ms
+Greenacres, slide numbers removed       678ms     678ms
+all three platforms mixed               496ms     498ms
+same, with a declared count of 1        494ms     259ms
+hostile: only <                        1153ms    1154ms
+hostile: only <a                        833ms     835ms
+hostile: only <a data-src               742ms     743ms
+```
+
+## Lesson
+
+A shortcut that trusts one page's own count (`declared`) is only as good as the proof that the count belongs to the
+reader's gallery. The same count was used both to stop the search and to judge the winner; only the second is safe.
+
+**Try writing yourself:** a test that 24 Cars Commerce photos beat 1 stray Toyota photo that sits on slide
+`vdp-slider-img-1`. Hint: `_set_photo("Exterior/1/High")` in an `<img>`, then `_cc_html(24)`.
+
+## Next task
+
+Merge, update `docs/STATE.md`, deploy, then run `api/live_smoke.py` (billed) and watch the logs for `ignoring`.

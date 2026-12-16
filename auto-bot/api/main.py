@@ -578,16 +578,15 @@ def _read_slotted_gallery(
             elif seen[1] and not is_thumb:
                 seen[0], seen[1] = clean, False   # upgrade to full size, keep position
 
-    # The same other picture on several slides is a placeholder if its name says
-    # so or it fills more than half of the slides; those slides count after all.
-    # Any other repeat is a stock or marketing picture that is used twice.
+    # The same other picture on several slides may be a blank one standing in for
+    # this car's photos, whatever its name, so those slides count after all. A
+    # picture on one slide, or a /stock-images/ one, does not.
     repeats: dict = {}
     for url in other_slots.values():
         repeats[url] = repeats.get(url, 0) + 1
     not_this_car = sum(
         n for url, n in repeats.items()
         if n == 1 or "/stock-images/" in url.lower()
-        or not (_is_placeholder_name(url) or n * 2 > len(slots))
     )
     page_shows = len(slots) - not_this_car if slots else None
     return [u for u, _ in photos.values()], page_shows
@@ -696,10 +695,9 @@ def _pick_gallery(
     """Choose the photo list for a page without the Dealer.com blob. Returns
     (photos, source name, the count the page declares, what each reader found).
 
-    A reader that finds at least half of the count its page declares wins at
-    once. Without a declared count nothing shows that a reader found the whole
-    gallery (it may be one stray photo on another platform's page), so the rest
-    still run and the one with the most photos is taken.
+    Every reader runs and the one with the most photos is taken (the earlier one
+    on a tie). A declared count can't end the search: a stray photo on another
+    platform's page may come with a count of its own.
 
     That reader loses to the AI list only if it has under half of the expected
     count (the declared one, else the AI list's length) and the AI list is
@@ -745,13 +743,11 @@ def _pick_gallery(
             )
         if len(photos) > len(best[0]):
             best = (photos, name, declared)
-            if declared is not None and not under_half:
-                return best + (tried,)
 
     photos, name, declared = best
     if not photos:
         return ai_photos, "llm-extract", None, tried
-    if declared is None and len(photos) * 2 >= len(ai_photos):
+    if len(photos) * 2 >= (declared or len(ai_photos)):
         return best + (tried,)
 
     # Under half: the AI list is now a candidate to replace this car's photos.
