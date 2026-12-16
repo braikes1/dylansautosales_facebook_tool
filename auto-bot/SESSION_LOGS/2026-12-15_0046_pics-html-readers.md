@@ -406,3 +406,154 @@ Before this follow-up: 2 failed, 215 passed, 14 errors. Now +6 passes (the new t
   falls back. **New exercise instead:** a test that a page with 10 photos and **no** declared count keeps
   the reader even though nothing can be compared. Hint: `_dealeron_html(10, 0)` has no `data-image-count`,
   and the `[gallery]` line should say `page_shows=unknown`.
+
+---
+
+# Follow-up 2 (2026-12-16): fixes for the review of 2da9fe3
+
+Same branch. No live calls, no Firecrawl changes, no new dependencies, not pushed.
+Input: `2026-12-15_pics-html-readers_REVIEW.md` and `2026-12-15_2357_2da9fe3_VERIFY.md`.
+
+## What changed (`api/main.py` gallery code and `api/test_scrape_endpoints.py` only)
+
+| Item | Change |
+|---|---|
+| 1. Weak reader rule (M1, M3, VERIFY 1 and 3) | New `_pick_gallery`. Expected count = the page's declared count, else the AI list's length. Under half: the AI list is used only if it is longer, else the reader's photos stay. Zero photos: AI list. Always a `[gallery] WARNING` with reader and counts. |
+| 1, continued (M1 cause) | A declared count of 0 is treated as no count. A slide whose image URL contains this car's VIN counts as this car's even in an unknown folder. One picture on more than half of the slides is a placeholder, so those slides count. |
+| 1, comment | `_ai_photo_list` says the AI list's URLs are not validated (existing behavior). |
+| 2. DealerOn VIN (M2) | VIN from the request or page URL, else from the AI result (only if it is a real 17-character VIN). None: reader skipped, logged as `no-vin`. "Largest photo set" is gone. |
+| 3. No crashes (L4) | Photo number capped at 4 digits. Each reader is wrapped: any error logs a WARNING with the error type only, then the next reader or the AI list is used. |
+| 4. DealerOn host check (L3) | The host in front of the path is now read and goes through `_is_wellformed_photo_url`. A wrong-host photo is dropped, not rebuilt on the dealer's host. |
+| 5. Logging (L5) | `[gallery]` lines log the page URL up to the `?`. The `[scrape_url]` line is unchanged. |
+| VERIFY 2 (= L8) | A stock slide whose ID comes before its `src` is no longer counted. |
+| L1 | Follows from item 1: the page declares photos and the reader finds none, so it now warns. |
+
+Two existing tests pinned behavior the task reversed, so they were rewritten:
+`test_url_without_a_vin_takes_the_largest_photo_set` and `test_11_of_24_falls_back`.
+`test_0_of_24_falls_back` now also expects the warning.
+
+## Skipped, with reasons
+
+| Item | Reason |
+|---|---|
+| L2 `http://` page link turns DealerOn off | Low. Falls back to the AI list, and an existing test pins it. |
+| L4, second half: `1.jpgx.bak` read as `1.jpg` | Low. Not a crash. |
+| L6 spaces, `//`, escaped slashes lose a photo (Cars Commerce, Toyota) | Low. No bad URL gets through. |
+| L7 Toyota `Thumbs/` copy could be kept | Low. Not seen on the saved pages. |
+| L9 `docs/STATE.md` not updated (also in VERIFY) | Low, and outside "only main.py gallery code and its tests". Do it when this ships. |
+| L9 session link in the 96dbef5 commit message | Low. Needs a history rewrite. |
+| L9 wrong reason given for the 14 errors | Low, but corrected here: Postgres starts; the error is `role "authenticated" does not exist`. |
+| VERIFY: no `ACCEPTANCE.md`, so every commit is BLOCKED | Not gallery code. |
+| VERIFY: 2 failures in `test_usage_status.py` | Not gallery code. In the agreed baseline. |
+| VERIFY: can the extension download from the photo hosts | Needs a live check. |
+
+## Decisions
+
+- **A weak reader does not stop the search.** The remaining readers still run; the best weak result is then compared with the AI list.
+- **Zero photos and no declared count gives no warning.** That is simply another platform's page. Warning there would print on nearly every non-covered site.
+- **The AI's VIN is used for DealerOn only**, as asked. Cars Commerce and Toyota still need a VIN from the request or URL.
+- **The AI list is now read even when a reader wins**, so one broken AI URL (`http://[x`) could have failed a good pull. Such a URL is now skipped.
+
+## Problems hit
+
+- My first placeholder rule ("same picture on 2 or more slides") made every Toyota pull log a false "page shows 35", because one marketing picture is used on two slides there. The photos were still right, so `ALL PASS` did not show it; the printed log lines did. Now it takes more than half of the slides, with a test.
+- `sed -i` in Git Bash changed the test file's line endings. Restored.
+
+## Needs review
+
+1. **A small complete gallery can lose to a longer AI list when the page declares no count.** Checked: 5 of 5 correct photos, AI list of 11, the AI's 11 are used, and those can include other cars. This is the rule as written.
+2. **Another widget's count can still do the same if the AI list is longer.** Checked: 20 of 20 correct, widget says 50, AI list of 25, the AI's 25 are used. With an AI list of 20 or fewer the 20 are kept.
+3. **The DealerOn reader is slower**: about 110 ms instead of 33 ms on the AutoNation page, 0.36 s at most on 5 MB of hostile input (was 0.13 s). Still one pass, and time did not blow up on any shape.
+4. Dealer.com live canaries were not run.
+
+## Verify output
+
+"REAL PAGES, EDITED" are the saved Braman and Greenacres pages, changed in memory. `stripped` = every full-size copy of
+this car's photos and all slides removed. `moved` = photos moved to an unknown folder.
+
+```
+### REPLAY
+exit 0
+PASS r1 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   59.6ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24
+PASS r1 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  116.7ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=30 page_shows=30 tried=dealeron-inventoryphotos:30
+PASS r1 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  214.8ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24
+PASS r1 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   53.2ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=11 page_shows=11 tried=dealeron-inventoryphotos:11
+PASS r1 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  187.6ms
+      log: [gallery] reader=setoyota-portphotos photos=33 page_shows=33 tried=dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:33
+PASS r2 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   56.7ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24
+PASS r2 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  109.2ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=30 page_shows=30 tried=dealeron-inventoryphotos:30
+PASS r2 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  117.8ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24
+PASS r2 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   53.0ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=11 page_shows=11 tried=dealeron-inventoryphotos:11
+PASS r2 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  193.8ms
+      log: [gallery] reader=setoyota-portphotos photos=33 page_shows=33 tried=dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:33
+ALL PASS
+### FULL SUITE
+FAILED api/test_usage_status.py::TestUsageStatus::test_healthy_subscriber_reports_ok_and_remaining
+FAILED api/test_usage_status.py::TestUsageStatus::test_exhausted_allowance_reports_quota_exhausted
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_three_concurrent_scrubs_against_one_unit_grant_exactly_one
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_naive_implementation_overgrants_proving_the_test_detects_it
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_allowance_exhausts_then_credits_take_over
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_credits_not_touched_when_not_allowed
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_same_request_id_replays_instead_of_double_charging
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_concurrent_retries_of_one_request_id_charge_once
+ERROR api/test_usage_concurrency.py::TestGrant::test_purchase_adds_credits_and_writes_a_ledger_row
+ERROR api/test_usage_concurrency.py::TestGrant::test_replayed_stripe_event_does_not_double_grant
+ERROR api/test_usage_concurrency.py::TestGrant::test_three_concurrent_deliveries_of_one_event_grant_once
+ERROR api/test_usage_concurrency.py::TestGrant::test_granted_credits_are_immediately_spendable
+ERROR api/test_usage_concurrency.py::TestGrant::test_unknown_user_is_not_granted
+ERROR api/test_usage_concurrency.py::TestGrant::test_non_positive_units_raise
+ERROR api/test_usage_concurrency.py::TestRefund::test_refund_returns_allowance_and_is_not_repeatable
+ERROR api/test_usage_concurrency.py::TestRefund::test_refund_returns_credits_to_balance
+2 failed, 257 passed, 345 warnings, 14 errors in 7.25s
+### SCRAPE FILE
+121 passed, 1 warning in 1.71s
+### SAME TESTS, OLD main.py (2da9fe3)
+36 failed, 85 passed, 1 warning in 3.49s
+### DEALER.COM GALLERY SECTION, main vs branch
+83 lines 39762a39387ea0d2 39762a39387ea0d2 IDENTICAL
+### REMAINING WEAK SPOTS
+RESULT 1 real slide + 23 placeholders on another host, AI 25 -> 25 llm-extract page_shows None
+RESULT complete 5-photo gallery, no declared count, AI 11 -> 11 llm-extract page_shows None
+RESULT 20 of 20 photos, other widget says 50, AI 25 -> 25 llm-extract page_shows None
+### REAL PAGES, EDITED: new code
+r1 Braman stripped: images=24 ai=24
+r1 Braman moved: images=24 ai=24
+r2 Braman stripped: images=25 ai=25
+r2 Braman moved: images=25 ai=25
+r1 Greenacres stripped: images=10 ai=10
+r1 Greenacres moved: images=10 ai=10
+r2 Greenacres stripped: images=26 ai=26
+r2 Greenacres moved: images=26 ai=26
+### REAL PAGES, EDITED: old code (2da9fe3)
+r1 Braman stripped: images=1 ai=24
+r1 Braman moved: images=1 ai=24
+r2 Braman stripped: images=1 ai=25
+r2 Braman moved: images=1 ai=25
+r1 Greenacres stripped: images=1 ai=10
+r1 Greenacres moved: images=1 ai=10
+r2 Greenacres stripped: images=1 ai=26
+r2 Greenacres moved: images=1 ai=26
+```
+
+Before this follow-up: 2 failed, 221 passed, 14 errors. Now 2 failed, 257 passed, 14 errors: the same 2 failures and
+14 errors by name, 36 more passing tests. Run with bytecode writing off, so the tracked `.pyc` was not touched.
+
+## Lesson
+
+A check can pass while the thing around it is wrong. The replay said `ALL PASS` with my bad placeholder rule because it
+only checks photos, and the fault was in the count that decides when to distrust them. Read the log lines too.
+
+**Try writing yourself:** add a check to `replay.py` that fails if any `[gallery] WARNING` is printed for the 10 saved
+pages. It would have caught this in one run.
+
+## Next task
+
+Decide on "Needs review" 1, then merge, update `docs/STATE.md`, deploy, and run `api/live_smoke.py` (billed).

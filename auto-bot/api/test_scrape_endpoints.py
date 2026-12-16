@@ -537,15 +537,54 @@ class TestScrapeUrlDealerOnGallery:
         assert r.json()["images"] == ["https://cdn.example/car1.jpg",
                                       "https://cdn.example/car2.jpg"]
 
-    def test_url_without_a_vin_takes_the_largest_photo_set(self, client):
-        """Some platforms put no VIN in the URL (Dealer.com uses a hash). The
-        subject vehicle's set dominates a VDP, so the largest wins — the same
-        rule _extract_dealercom_gallery uses for competing images arrays."""
-        html = _dealeron_html(7, 0, vin="1GYKNCR45TZ117357", thumbs=False,
-                              others=("1GYKNBR41TZ110769",))
-        imgs = _scrape(client, _fc_response(raw_html=html), url=HASH_URL)[0].json()["images"]
-        assert len(imgs) == 7
-        assert all("1gykncr45tz117357" in u for u in imgs)
+    def test_url_without_a_vin_uses_the_ai_results_vin(self, client):
+        """Some platforms put no VIN in the URL. The listing is then the AI's
+        first vehicle, so its VIN picks the photos: never the largest set on
+        the page, which here belongs to another car."""
+        html = (_dealeron_html(8, 0, vin="1GYKNCR45TZ117357", thumbs=False)
+                + _dealeron_html(3, 0, thumbs=False))
+        r, _ = _scrape(client, _fc_response(raw_html=html), url=HASH_URL)
+        assert r.json()["VIN"] == VIN_IN_URL
+        imgs = r.json()["images"]
+        assert len(imgs) == 3
+        assert all("/%s/" % VIN_IN_URL.lower() in u for u in imgs)
+
+    @pytest.mark.parametrize("ai_vin", ["", None, "N/A"])
+    def test_no_vin_anywhere_skips_the_reader(self, client, capsys, ai_vin):
+        html = _dealeron_html(8, 0, vin="1GYKNCR45TZ117357", thumbs=False)
+        r, _ = _scrape(client, _fc_response([_vehicle(vin=ai_vin)], raw_html=html), url=HASH_URL)
+        assert r.json()["images"] == ["https://cdn.example/car1.jpg",
+                                      "https://cdn.example/car2.jpg"]
+        assert "tried=dealeron-inventoryphotos:no-vin," in capsys.readouterr().out
+
+    def test_absurdly_long_photo_number_does_not_crash(self, client):
+        """int() raises ValueError above 4,300 digits."""
+        html = _dealeron_html(3, 0) + (
+            '<img src="/inventoryphotos/19146/%s/ip/%s.jpg">' % (VIN_IN_URL.lower(), "9" * 5000))
+        r, _ = _scrape(client, _fc_response(raw_html=html))
+        assert r.status_code == 200
+        assert len(r.json()["images"]) == 3
+
+    @pytest.mark.parametrize("base", [
+        "https://evil.test", "//evil.test", "https://evil.test/x", "http://www.holmanhonda.com",
+        "https://www.holmanhonda.com.evil.test", "https://www.holmanhonda.com@evil.test",
+        "https://" + "a" * 300 + ".test",
+    ])
+    def test_photo_on_the_wrong_host_is_rejected(self, client, base):
+        """Not returned, and not rebuilt on the dealer's host either."""
+        path = "/inventoryphotos/19146/%s/ip/%%d.jpg" % VIN_IN_URL.lower()
+        html = ('<img src="%s">' % (base + path % 1)        # bad copy first, good copy below
+                + '<img src="%s">' % (base + path % 9)      # only ever on the wrong host
+                + _dealeron_html(3, 0))
+        imgs = _scrape(client, _fc_response(raw_html=html))[0].json()["images"]
+        assert imgs == ["https://www.holmanhonda.com" + path % i for i in (1, 2, 3)]
+
+    def test_absolute_photos_on_the_dealers_own_host_are_kept(self, client):
+        """Most photos on the real pages are written this way."""
+        html = _dealeron_html(4, 0).replace('"/inventoryphotos', '"https://www.holmanhonda.com/inventoryphotos')
+        imgs = _scrape(client, _fc_response(raw_html=html))[0].json()["images"]
+        assert len(imgs) == 4
+        assert all(u.startswith("https://www.holmanhonda.com/inventoryphotos/") for u in imgs)
 
     def test_dealercom_blob_still_wins_when_both_are_present(self, client):
         """The Dealer.com path is unchanged and keeps priority; this one only
@@ -683,6 +722,19 @@ class TestScrapeUrlCarsCommerceGallery:
         out = capsys.readouterr().out
         assert "[gallery] WARNING reader=cars-commerce found 10 photos but the page shows 12" in out
 
+    def test_slide_number_before_the_image_is_still_matched_to_it(self, client, capsys):
+        """<img data-testid=... src=stock>: 30 stock slides are not this car's
+        photos, whichever attribute comes first."""
+        html = _cc_html(24) + "".join(
+            '<img data-testid="vehicle-image-%d" src="https://vehicle-images.carscommerce.inc/'
+            'stock-images/nissan/%032x.webp">' % (25 + i, i) for i in range(30))
+        html += '<img data-testid="vehicle-image-1"><script src="https://cdn.other.test/a.js"></script>'
+        r, _ = _scrape(client, _fc_response([_vehicle(images=_ai_list(40))], raw_html=html))
+        assert len(r.json()["images"]) == 24
+        out = capsys.readouterr().out
+        assert "reader=cars-commerce photos=24 page_shows=24" in out
+        assert "WARNING" not in out
+
     def test_url_without_a_vin_falls_back_to_llm_images(self, client):
         """No VIN means no way to tell this car from the similar-vehicles cards."""
         r, _ = _scrape(client, _fc_response(raw_html=_cc_html(5)), url=HASH_URL)
@@ -728,6 +780,15 @@ class TestScrapeUrlSetoyotaGallery:
                 "tried=dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:33") in out
         assert "WARNING" not in out
 
+    def test_marketing_picture_used_on_two_slides_is_not_counted(self, client, capsys):
+        """As on the real page: a repeat that small is not a placeholder."""
+        html, _ = _set_html()
+        html = html.replace("urn:aaid:1/", "urn:aaid:0/")
+        _scrape(client, _fc_response(raw_html=html))
+        out = capsys.readouterr().out
+        assert "photos=33 page_shows=33" in out
+        assert "WARNING" not in out
+
     def test_other_vehicles_photos_are_excluded(self, client):
         html, urls = _set_html(angles=2, oem_slides=0)
         other, _ = _set_html(angles=3, vin="5TFLA5DB1SX123456", oem_slides=0)
@@ -737,10 +798,24 @@ class TestScrapeUrlSetoyotaGallery:
 
 LLM_IMAGES = ["https://cdn.example/car1.jpg", "https://cdn.example/car2.jpg"]
 
+# The two real Cars Commerce pages: (URL, VIN, length of the AI list).
+REAL_CC_PAGES = [
+    pytest.param("https://www.bramanmiami.com/inventory/used-2022-mercedes-benz-s-class-"
+                 "maybach-s-580-4matic-4d-sedan-w1k6x7gb3na111896/", "W1K6X7GB3NA111896", 25,
+                 id="braman"),
+    pytest.param("https://www.greenacresnissan.com/inventory/new-2026-nissan-rogue-sv-fwd-"
+                 "crossover-5n1bt3ba2tc892841/", "5N1BT3BA2TC892841", 26, id="greenacres"),
+]
+
+
+def _ai_list(n):
+    return ["https://cdn.example/ai%d.jpg" % i for i in range(1, n + 1)]
+
 
 class TestScrapeUrlUnderHalfFallback:
-    """A reader that finds fewer than half of the photos the page's gallery
-    shows counts as failed, and the AI list is used. Half or more keeps it."""
+    """A reader that finds fewer than half of the expected photos (the page's
+    declared count, else the AI list's length) loses to the AI list, but only
+    to a longer one. Half or more keeps the reader."""
 
     @staticmethod
     def _page(found, shows=24):
@@ -757,10 +832,87 @@ class TestScrapeUrlUnderHalfFallback:
         assert "[gallery] reader=llm-extract photos=2" in out
         assert "tried=dealeron-inventoryphotos:1(under-half),cars-commerce:0," in out
 
-    def test_11_of_24_falls_back(self, client):
+    @pytest.mark.parametrize("ai_count, winner", [(10, "reader"), (11, "reader"), (12, "ai")])
+    def test_11_of_24_falls_back_only_to_a_longer_ai_list(self, client, ai_count, winner):
         """The last count under half."""
-        r, _ = _scrape(client, _fc_response(raw_html=self._page(11)))
-        assert r.json()["images"] == LLM_IMAGES
+        ai = _ai_list(ai_count)
+        r, _ = _scrape(client, _fc_response([_vehicle(images=ai)], raw_html=self._page(11)))
+        imgs = r.json()["images"]
+        if winner == "ai":
+            assert imgs == ai
+        else:
+            assert len(imgs) == 11 and all("/inventoryphotos/" in u for u in imgs)
+
+    @pytest.mark.parametrize("ai", [
+        [], None, ["/inventoryphotos/19146/2hgfe2f26th600118/ip/%d.jpg" % i for i in range(1, 25)],
+    ])
+    def test_11_correct_photos_are_kept_when_the_ai_list_is_empty(self, client, capsys, ai):
+        """Relative AI entries are unusable, so that list counts as empty too."""
+        r, _ = _scrape(client, _fc_response([_vehicle(images=ai)], raw_html=self._page(11)))
+        assert len(r.json()["images"]) == 11
+        out = capsys.readouterr().out
+        assert ("[gallery] WARNING reader=dealeron-inventoryphotos found 11 photos, "
+                "under half of the 24 the page shows (AI list has 0)") in out
+        assert "[gallery] reader=dealeron-inventoryphotos photos=11 page_shows=24" in out
+        assert out.count("[gallery] WARNING") == 1
+
+    def test_another_widgets_count_does_not_discard_a_full_gallery(self, client):
+        """The car has 20 photos; something else on the page declares 50."""
+        html = '<div data-image-count="20"></div>' + self._page(20, shows=50)
+        r, _ = _scrape(client, _fc_response([_vehicle(images=_ai_list(10))], raw_html=html))
+        assert len(r.json()["images"]) == 20
+
+    def test_no_declared_count_compares_against_the_ai_list(self, client, capsys):
+        ai = _ai_list(25)
+        r, _ = _scrape(client, _fc_response([_vehicle(images=ai)], raw_html=_dealeron_html(1, 0)))
+        assert r.json()["images"] == ai
+        assert ("[gallery] WARNING reader=dealeron-inventoryphotos found 1 photos, "
+                "under half of the 25 in the AI list (AI list has 25)") in capsys.readouterr().out
+
+    @pytest.mark.parametrize("url, vin, ai_count", REAL_CC_PAGES)
+    def test_real_page_with_the_slides_stripped_uses_the_longer_ai_list(
+            self, client, capsys, url, vin, ai_count):
+        """Slides added only by JavaScript: the HTML keeps one og:image
+        thumbnail of this car, no slides, and so no declared count."""
+        html = _cc_html(0, vin=vin, others=(VIN_IN_URL,))
+        ai = _ai_list(ai_count)
+        r, _ = _scrape(client, _fc_response([_vehicle(vin=vin, images=ai)], raw_html=html), url=url)
+        assert r.json()["images"] == ai
+        out = capsys.readouterr().out
+        assert ("[gallery] WARNING reader=cars-commerce found 1 photos, "
+                "under half of the %d in the AI list" % ai_count) in out
+        assert "[gallery] reader=llm-extract photos=%d" % ai_count in out
+
+    @pytest.mark.parametrize("url, vin, ai_count", REAL_CC_PAGES)
+    def test_slides_moved_to_an_unknown_folder_still_count(self, client, capsys, url, vin, ai_count):
+        """The platform changes its photo paths: the reader can't read the
+        slides, but the VIN in them shows they are this car's."""
+        html = _cc_html(24, vin=vin).replace("/%s/0" % vin, "/%s/resized/800x600/0" % vin)
+        ai = _ai_list(ai_count)
+        r, _ = _scrape(client, _fc_response([_vehicle(vin=vin, images=ai)], raw_html=html), url=url)
+        assert r.json()["images"] == ai
+        assert "found 1 photos, under half of the 24 the page shows" in capsys.readouterr().out
+
+    def test_slides_that_all_show_something_else_declare_no_count(self, client):
+        """24 different other pictures leave 0 countable slides. 0 is not a
+        count to compare with, so the AI list's length is used."""
+        html = _cc_html(0) + "".join(
+            '<img src="https://cdn.other.test/%d.jpg" data-testid="vehicle-image-%d">' % (i, i)
+            for i in range(1, 25))
+        ai = _ai_list(25)
+        r, _ = _scrape(client, _fc_response([_vehicle(images=ai)], raw_html=html))
+        assert r.json()["images"] == ai
+
+    def test_placeholder_repeated_on_many_slides_still_counts(self, client, capsys):
+        """One real slide, then 23 lazy ones showing the same blank picture
+        from another host: the page shows 24 photos, not 1."""
+        html = _cc_html(1) + "".join(
+            '<img src="https://cdn.other.test/blank.gif" data-testid="vehicle-image-%d">' % i
+            for i in range(2, 25))
+        ai = _ai_list(25)
+        r, _ = _scrape(client, _fc_response([_vehicle(images=ai)], raw_html=html))
+        assert r.json()["images"] == ai
+        assert "found 1 photos, under half of the 24 the page shows" in capsys.readouterr().out
 
     def test_12_of_24_keeps_the_reader(self, client, capsys):
         """Exactly half keeps the reader (and still gets the shortfall warning)."""
@@ -777,10 +929,12 @@ class TestScrapeUrlUnderHalfFallback:
         assert "WARNING" not in capsys.readouterr().out
 
     def test_0_of_24_falls_back(self, client, capsys):
-        """The existing zero rule, unchanged: no under-half warning needed."""
+        """Zero always means the AI list. The page says photos exist, so warn."""
         r, _ = _scrape(client, _fc_response(raw_html=self._page(0)))
         assert r.json()["images"] == LLM_IMAGES
-        assert "tried=dealeron-inventoryphotos:0," in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "tried=dealeron-inventoryphotos:0," in out
+        assert "[gallery] WARNING reader=dealeron-inventoryphotos found 0 photos" in out
 
     def test_thumbnail_only_cars_commerce_page_falls_back(self, client, capsys):
         """The case this rule exists for: a gallery loaded only by JavaScript
@@ -792,7 +946,52 @@ class TestScrapeUrlUnderHalfFallback:
                 "under half of the 24 the page shows") in capsys.readouterr().out
 
 
+class TestScrapeUrlReaderErrors:
+
+    @pytest.mark.parametrize("position", [0, 1, 2])
+    def test_a_reader_that_raises_never_fails_the_pull(self, client, capsys, position):
+        def broken(raw_html, page_url, target_vin):
+            raise RuntimeError("page text that must not be logged")
+        from api.main import _HTML_PHOTO_READERS
+        readers = list(_HTML_PHOTO_READERS)
+        name = readers[position][0]
+        readers[position] = (name, broken) + readers[position][2:]
+        with patch("api.main._HTML_PHOTO_READERS", tuple(readers)):
+            r, _ = _scrape(client, _fc_response(raw_html="<html>nothing</html>"))
+        assert r.status_code == 200
+        assert r.json()["images"] == LLM_IMAGES
+        out = capsys.readouterr().out
+        assert "[gallery] WARNING reader=%s raised RuntimeError" % name in out
+        assert "%s:error" % name in out
+        assert "must not be logged" not in out
+
+    def test_an_unparseable_ai_url_does_not_fail_a_pull(self, client):
+        """The AI list is now read even when a reader succeeds, and urlparse
+        raises on an unclosed [ in the host."""
+        bad = _vehicle(images=["http://[broken/1.jpg", "https://cdn.example/car1.jpg"])
+        r, _ = _scrape(client, _fc_response([bad], raw_html=_dealeron_html(5, 0)))
+        assert r.status_code == 200 and len(r.json()["images"]) == 5
+        r, _ = _scrape(client, _fc_response([bad], raw_html="<html></html>"))
+        assert r.json()["images"] == ["https://cdn.example/car1.jpg"]
+
+
 class TestScrapeUrlGalleryLogLine:
+
+    @pytest.mark.parametrize("html", [
+        _wis_html(4),                                                   # Dealer.com
+        _dealeron_html(10, 0),                                          # a reader wins
+        '<div data-image-count="12"></div>' + _dealeron_html(10, 0),    # shortfall warning
+        '<div data-image-count="24"></div>' + _dealeron_html(1, 0),     # under-half warning
+        "<html></html>",                                                # AI list
+    ])
+    def test_gallery_lines_never_show_the_query_string(self, client, capsys, html):
+        _scrape(client, _fc_response(raw_html=html),
+                url=VIN_URL + "?token=SIGNED123&email=jane@x.test")
+        lines = [l for l in capsys.readouterr().out.splitlines() if l.startswith("[gallery]")]
+        assert lines
+        for line in lines:
+            assert line.endswith("url=" + VIN_URL)
+            assert "SIGNED123" not in line and "jane" not in line
 
     def test_llm_fallback_logs_every_reader_tried(self, client, capsys):
         _scrape(client, _fc_response(raw_html="<html>nothing</html>"))

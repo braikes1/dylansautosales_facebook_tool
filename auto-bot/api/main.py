@@ -379,8 +379,16 @@ def _extract_dealercom_gallery(raw_html: str) -> List[str]:
 # The same single pass also reads the gallery's own photo count
 # (data-image-count="30" on the hero carousel counter), which is what the
 # "fewer photos than the page shows" warning compares against.
+#
+# Pages mix root-relative paths with absolute URLs on the dealer's own host, so
+# `base` captures the host when there is one and the reader checks it. A path
+# with neither a host nor a delimiter in front of it sits deeper inside some
+# other URL (https://other.test/x/inventoryphotos/...) and does not match. The
+# photo number is capped at 4 digits: int() raises on absurdly long ones.
 _DEALERON_SCAN_RE = re.compile(
-    r"(?P<photo>/inventoryphotos/(\d+)/([A-Za-z0-9]+)/([A-Za-z]+)/(\d+)\.(?:jpg|jpeg|png|webp))"
+    r"(?:(?P<base>(?:https?:)?//[^\s\"'<>\\/]{1,255})|(?<![^\s\"'(,;=]))"
+    r"(?P<photo>/inventoryphotos/\d+/(?P<vin>[A-Za-z0-9]+)/(?P<type>[A-Za-z]+)/(?P<num>\d{1,4})"
+    r"\.(?:jpg|jpeg|png|webp))"
     r'|data-image-count="(?P<count>\d{1,4})"',
     re.IGNORECASE,
 )
@@ -395,12 +403,17 @@ _DEALERON_TYPE_ORDER = {"ip": 0, "sp": 1}
 def _extract_dealeron_gallery(
     raw_html: str, page_url: str, target_vin: Optional[str]
 ) -> Tuple[List[str], Optional[int]]:
-    """Pull the full photo list out of a DealerOn VDP's root-relative
-    inventoryphotos paths, resolved against the page's own origin. Returns
+    """Pull the full photo list out of a DealerOn VDP's inventoryphotos paths,
+    root-relative ones resolved against the page's own origin. Returns
     ([], None) for any page without them (i.e. every non-DealerOn site), so
     callers try the next reader. The second value is the photo count the page
-    itself declares, or None when it declares none."""
-    if not raw_html:
+    itself declares, or None when it declares none.
+
+    Only photos filed under `target_vin` are returned. Without a VIN there is
+    no way to tell this car's photos from another car's on the same page, so
+    the result is empty rather than a guess."""
+    wanted = (target_vin or "").strip().upper()
+    if not raw_html or not wanted:
         return [], None
 
     parsed_url = urllib.parse.urlparse(page_url or "")
@@ -408,39 +421,32 @@ def _extract_dealeron_gallery(
         return [], None
     origin = f"{parsed_url.scheme}://{parsed_url.netloc}"
 
-    # Group by the VIN embedded in the path: a VDP also carries a few
-    # similar-vehicle photos, and mixing those in would attach another car's
-    # pictures to this listing. Within a VIN, one entry per (type, number): the
-    # same photo is repeated across srcset widths and may differ in case.
-    by_vin: dict = {}
+    # Keep only this VIN's photos: a VDP also carries a few similar-vehicle
+    # photos, and mixing those in would attach another car's pictures to this
+    # listing. One entry per (type, number): the same photo is repeated across
+    # srcset widths and may differ in case.
+    chosen: dict = {}
     declared: Optional[int] = None
     for m in _DEALERON_SCAN_RE.finditer(raw_html):
         if m.group("count") is not None:
             declared = max(declared or 0, int(m.group("count")))
             continue
-        vin = m.group(3).upper()
-        type_seg = m.group(4).lower()
-        index = int(m.group(5))
-        key = (_DEALERON_TYPE_ORDER.get(type_seg, len(_DEALERON_TYPE_ORDER)), type_seg, index)
-        by_vin.setdefault(vin, {}).setdefault(key, m.group("photo"))
-    if not by_vin:
-        return [], declared
+        if m.group("vin").upper() != wanted:
+            continue
+        type_seg = m.group("type").lower()
+        key = (_DEALERON_TYPE_ORDER.get(type_seg, len(_DEALERON_TYPE_ORDER)), type_seg, int(m.group("num")))
+        if key in chosen:
+            continue
+        base = m.group("base") or origin
+        if base.startswith("//"):
+            base = "https:" + base
+        url = base + m.group("photo")
+        # Checked before it is stored, so a copy on the wrong host can't take
+        # the place of a good copy of the same photo further down the page.
+        if _is_wellformed_photo_url(url, parsed_url.hostname):
+            chosen[key] = url
 
-    wanted = (target_vin or "").strip().upper()
-    if wanted and wanted in by_vin:
-        chosen = by_vin[wanted]
-    elif wanted:
-        # A VIN was expected but this page carries photos for other vehicles
-        # only — the subject vehicle's set isn't here, so don't guess.
-        return [], declared
-    else:
-        # No VIN to match on (some platforms don't put one in the URL). The
-        # subject vehicle's set dominates a VDP, so take the largest, mirroring
-        # how _extract_dealercom_gallery picks the longest candidate array.
-        chosen = max(by_vin.values(), key=len)
-
-    urls = [origin + path for _, path in sorted(chosen.items())]
-    return [u for u in urls if _is_wellformed_photo_url(u, parsed_url.hostname)], declared
+    return [url for _, url in sorted(chosen.items())], declared
 
 
 # ---------------------------------------------------------------------------
@@ -485,7 +491,8 @@ def _read_slotted_gallery(
     absolute URL on a single photo host (Cars Commerce, Southeast Toyota).
 
     `scan_re` is an alternation with one named group per branch:
-      tag  – the start of an <img> tag (forgets the previous tag's image)
+      tag  – the start of a tag that can carry a src (forgets the previous
+             tag's image and slide number)
       attr – the URL in a src / data-src attribute
       url  – a bare photo-host URL anywhere else (srcset, JSON, meta tags)
       slot – the number of a gallery slide
@@ -496,8 +503,10 @@ def _read_slotted_gallery(
     Returns (photos of target_vin in page order, one per key, full size when
     the page has it; how many gallery slides show this car). A slide counts
     unless its image is clearly some other picture: a stock image, another
-    host. A slide with an unreadable image (e.g. a lazy-load placeholder)
-    still counts, so a shortfall shows up in the warning instead of hiding.
+    host. A slide with an unreadable image, with a lazy-load placeholder (the
+    same other picture on most of the slides), or with this car's VIN in a URL form
+    photo_re doesn't know, still counts, so a shortfall shows up in the warning
+    instead of hiding.
     """
     wanted = (target_vin or "").strip().upper()
     if not raw_html or not wanted:
@@ -506,20 +515,33 @@ def _read_slotted_gallery(
         return [], None
 
     photos: dict = {}            # key -> [url, is_thumb]; dict keeps page order
-    slots, other_slots = set(), set()
-    current = None               # the open <img> tag's image: "own" / "other" / None
+    slots: set = set()
+    other_slots: dict = {}       # slide number -> URL of the other picture it shows
+    current = None               # the open tag's image: "own" / "other" / None
+    other_url = ""               # that image's URL when current is "other"
+    slot = None                  # the open tag's slide number, if already seen
     for m in scan_re.finditer(raw_html):
         kind = m.lastgroup
         if kind == "tag":
-            current = None
+            current = slot = None
             continue
         if kind == "slot":
-            n = int(m.group("slot"))
-            slots.add(n)
+            slot = int(m.group("slot"))
+            slots.add(slot)
             if current == "other":
-                other_slots.add(n)
+                other_slots[slot] = other_url
             continue
         url = m.group(kind)
+        if kind == "attr":
+            # The slide number may come before or after the image in the tag,
+            # and a tag may hold a placeholder src next to the real data-src.
+            if wanted in url.upper():
+                current = "own"
+                other_slots.pop(slot, None)
+            elif current != "own" and url.lower().startswith(("https:", "http:", "//")):
+                current, other_url = "other", url   # stock image, OEM banner, another car...
+                if slot is not None:
+                    other_slots[slot] = url
         pm = photo_re.match(url)
         if pm and pm.group("vin").upper() == wanted:
             clean = pm.group(0)
@@ -532,14 +554,15 @@ def _read_slotted_gallery(
                 photos[key] = [clean, is_thumb]
             elif seen[1] and not is_thumb:
                 seen[0], seen[1] = clean, False   # upgrade to full size, keep position
-            if kind == "attr":
-                current = "own"
-        elif kind == "attr" and current != "own" and url.lower().startswith(("https:", "http:", "//")):
-            current = "other"            # stock image, OEM banner, another car...
 
-    if not photos:
-        return [], None
-    page_shows = len(slots - other_slots) if slots else None
+    # One other picture on more than half of the slides is a placeholder, not a
+    # stock or marketing image, so those slides count after all. (Two slides
+    # sharing a marketing image is normal: toyotaofhollywood.com does that.)
+    repeats: dict = {}
+    for url in other_slots.values():
+        repeats[url] = repeats.get(url, 0) + 1
+    not_this_car = sum(n for n in repeats.values() if n * 2 <= len(slots))
+    page_shows = len(slots) - not_this_car if slots else None
     return [u for u, _ in photos.values()], page_shows
 
 
@@ -557,7 +580,7 @@ _CC_PHOTO_RE = re.compile(
     re.IGNORECASE,
 )
 _CC_SCAN_RE = re.compile(
-    r"(?P<tag><img\b)"
+    r"(?P<tag><(?:img|source|script|iframe|video|audio|embed|input)\b)"
     r'|\b(?:data-src|src)\s*=\s*"(?P<attr>[^"<>]{1,2048})"'
     r"|(?P<url>https://vehicle-images\.carscommerce\.inc/[^\s\"'<>\\,()]{1,400})"
     r'|data-testid="vehicle-image-(?P<slot>\d{1,4})"',
@@ -585,7 +608,7 @@ _SET_PHOTO_RE = re.compile(
     re.IGNORECASE,
 )
 _SET_SCAN_RE = re.compile(
-    r"(?P<tag><img\b)"
+    r"(?P<tag><(?:img|source|script|iframe|video|audio|embed|input)\b)"
     r'|\b(?:data-src|src)\s*=\s*"(?P<attr>[^"<>]{1,2048})"'
     r"|(?P<url>https://portphotos\.setoyota\.com/[^\s\"'<>\\,()]{1,400})"
     r'|id="vdp-slider-img-(?P<slot>\d{1,4})"',
@@ -599,15 +622,95 @@ def _extract_setoyota_gallery(
     return _read_slotted_gallery(raw_html, _SET_SCAN_RE, _SET_PHOTO_RE, _SET_HOST, target_vin)
 
 
-# Tried in this order when the Dealer.com blob is absent. The first one that
-# finds at least half of the photos the page's gallery shows (or any photos,
-# when the page declares no count) wins; if none does, the AI extractor's list
-# is used, exactly as before.
+# Tried in this order when the Dealer.com blob is absent: (name, reader, may the
+# VIN come from the AI result when the request and page URL have none). How a
+# winner is picked, and when the AI list is used instead: _pick_gallery.
 _HTML_PHOTO_READERS = (
-    ("dealeron-inventoryphotos", _extract_dealeron_gallery),
-    ("cars-commerce", _extract_carscommerce_gallery),
-    ("setoyota-portphotos", _extract_setoyota_gallery),
+    ("dealeron-inventoryphotos", _extract_dealeron_gallery, True),
+    ("cars-commerce", _extract_carscommerce_gallery, False),
+    ("setoyota-portphotos", _extract_setoyota_gallery, False),
 )
+
+
+def _url_for_log(url: str) -> str:
+    """The page URL without its query string, which can carry tokens or emails."""
+    return url.split("?", 1)[0]
+
+
+def _ai_photo_list(vehicle: dict) -> List[str]:
+    """The AI extractor's photo list, minus relative URLs and site artwork.
+
+    These URLs are NOT validated (existing behavior): unlike the HTML readers'
+    output they are not checked for host, VIN, duplicates or stray characters,
+    so one may be mistyped by the model or show a different car."""
+    raw_images = vehicle.get("images")
+    out: List[str] = []
+    for u in raw_images if isinstance(raw_images, list) else []:
+        try:
+            if isinstance(u, str) and u.startswith("http") and not _is_likely_non_vehicle_image(u):
+                out.append(u)
+        except ValueError:      # urlparse rejects e.g. "http://[x"
+            continue
+    return out
+
+
+def _pick_gallery(
+    raw_html: str, page_url: str, target_vin: Optional[str], vehicle: dict
+) -> Tuple[List[str], str, Optional[int], List[str]]:
+    """Choose the photo list for a page without the Dealer.com blob. Returns
+    (photos, source name, the count the page declares, what each reader found).
+
+    The first reader that finds at least half of the expected count wins. The
+    expected count is what the page declares, else the length of the AI list.
+    If every reader falls short, the AI list is used only when it is longer
+    than the best of them: a partial list of this car's own photos beats an
+    even shorter unvalidated one. No photos from any reader: the AI list."""
+    ai_photos = _ai_photo_list(vehicle)
+    ai_vin = str(vehicle.get("vin") or "").strip().upper()
+    if not _VIN_IN_URL_RE.fullmatch(ai_vin):
+        ai_vin = ""             # "N/A", a stock number...
+
+    tried: List[str] = []
+    best: Tuple[List[str], str, Optional[int]] = ([], "", None)
+    for name, reader, ai_vin_ok in _HTML_PHOTO_READERS:
+        vin = target_vin or (ai_vin if ai_vin_ok else "")
+        if not vin:
+            tried.append(f"{name}:no-vin")
+            continue
+        try:
+            photos, declared = reader(raw_html, page_url, vin)
+        except Exception as e:
+            # Photos are never worth failing the whole pull for. Only the type
+            # is logged: the message may quote page content.
+            tried.append(f"{name}:error")
+            print(
+                f"[gallery] WARNING reader={name} raised {type(e).__name__}; skipping it "
+                f"(AI list has {len(ai_photos)}) | url={_url_for_log(page_url)}",
+                flush=True,
+            )
+            continue
+        # 0 is not a count of this car's gallery: no slide could be matched.
+        declared = declared or None
+        expected = len(ai_photos) if declared is None else declared
+        if len(photos) * 2 >= expected and photos:
+            tried.append(f"{name}:{len(photos)}")
+            return photos, name, declared, tried
+        tried.append(f"{name}:{len(photos)}" + ("(under-half)" if photos else ""))
+        if photos or declared:
+            # Zero photos with no declared count is just another platform's
+            # page, so that case is not worth a warning.
+            basis = "in the AI list" if declared is None else "the page shows"
+            print(
+                f"[gallery] WARNING reader={name} found {len(photos)} photos, under half of "
+                f"the {expected} {basis} (AI list has {len(ai_photos)}) | url={_url_for_log(page_url)}",
+                flush=True,
+            )
+        if len(photos) > len(best[0]):
+            best = (photos, name, declared)
+
+    if best[0] and len(ai_photos) <= len(best[0]):
+        return best + (tried,)
+    return ai_photos, "llm-extract", None, tried
 
 
 _FC_SCHEMA = {
@@ -801,44 +904,21 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
         # Platform-scoped HTML readers, only when the Dealer.com blob isn't
         # there (so Dealer.com pages pay nothing for this and behave exactly
         # as before). See docs/PICS_DIAG_REPORT.md for why the AI list is last.
-        image_source = ""
-        for name, reader in _HTML_PHOTO_READERS:
-            photos, declared = reader(raw_html, body.url, target_vin)
-            if photos and declared is not None and len(photos) * 2 < declared:
-                # Under half of what the page's gallery shows: most likely the
-                # gallery isn't in the HTML (e.g. only an og:image thumbnail),
-                # so the reader counts as failed, same as finding nothing.
-                tried.append(f"{name}:{len(photos)}(under-half)")
-                print(
-                    f"[gallery] WARNING reader={name} found {len(photos)} photos, under half of "
-                    f"the {declared} the page shows; treating it as failed | url={body.url}",
-                    flush=True,
-                )
-                continue
-            tried.append(f"{name}:{len(photos)}")
-            if photos:
-                result["images"] = photos
-                image_source = name
-                page_shows = declared
-                break
-        if not image_source:
-            raw_images = vehicle.get("images") or []
-            result["images"] = [
-                u for u in raw_images
-                if isinstance(u, str) and u.startswith("http") and not _is_likely_non_vehicle_image(u)
-            ]
-            image_source = "llm-extract"
+        result["images"], image_source, page_shows, tried = _pick_gallery(
+            raw_html, body.url, target_vin, vehicle
+        )
 
     print(
         f"[gallery] reader={image_source} photos={len(result['images'])} "
         f"page_shows={page_shows if page_shows is not None else 'unknown'} "
-        f"tried={','.join(tried) or '-'} | url={body.url}",
+        f"tried={','.join(tried) or '-'} | url={_url_for_log(body.url)}",
         flush=True,
     )
-    if page_shows is not None and len(result["images"]) < page_shows:
+    if page_shows is not None and len(result["images"]) < page_shows <= len(result["images"]) * 2:
+        # (Under half was already reported by _pick_gallery.)
         print(
             f"[gallery] WARNING reader={image_source} found {len(result['images'])} photos "
-            f"but the page shows {page_shows} | url={body.url}",
+            f"but the page shows {page_shows} | url={_url_for_log(body.url)}",
             flush=True,
         )
 
