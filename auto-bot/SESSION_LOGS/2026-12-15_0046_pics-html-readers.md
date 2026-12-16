@@ -557,3 +557,226 @@ pages. It would have caught this in one run.
 ## Next task
 
 Decide on "Needs review" 1, then merge, update `docs/STATE.md`, deploy, and run `api/live_smoke.py` (billed).
+
+---
+
+# Follow-up 3 (2026-12-16): fixes for the second review (of e46468c)
+
+Same branch. No live calls, no Firecrawl changes, no new dependencies, not pushed.
+Input: `2026-12-16_pics-html-readers_REVIEW2.md`.
+
+## What changed (`api/main.py` gallery code and `api/test_scrape_endpoints.py` only)
+
+| Item | Change | Why |
+|---|---|---|
+| 1. www (M2) | The DealerOn host check drops one leading `www.` from both sides before comparing. Photo URLs stay as the page wrote them. Cars Commerce and Toyota host checks are still exact. | A link pasted without `www.` lost every photo but one |
+| 2. Wrong car (M1) | Once a reader has found a photo and the AI list could replace it, only AI photos with this car's VIN in the URL are counted or returned. Filtered list not longer: the reader's photos stay. Reader found zero: unchanged, whole AI list. Logs `[gallery] WARNING ... ignoring N of the M AI photos`. | A longer AI list of another car, stock images or banners replaced correct photos |
+| 3. Toyota slides (L2, L1, part of L3) | `<a>` starts a new slide image in the Toyota reader. Placeholder rule is now "the same other picture on 2 or more slides". **Kept**: all 12 saved Cars Commerce and Toyota responses give the same photos and the same `page_shows`. | Missed warning when half or fewer slides are placeholders; false warning when a marketing slide comes first |
+
+## Tests
+
+- 23 new test cases. All 23 fail on e46468c and pass now. The other 120 in the file pass on both.
+- **10 existing cases had their made-up AI URLs changed** to contain this car's VIN (`_ai_list`). Without it the new
+  rule ignores them, as intended. What they check is unchanged.
+- **1 existing test removed**: `test_marketing_picture_used_on_two_slides_is_not_counted`. It pinned my wrong claim that
+  the real Toyota page repeats a marketing picture. `test_marketing_slide_before_the_photos_gives_no_false_warning` replaces it.
+- The made-up Toyota page now wraps each slide in `<a data-src>`, as the real page does.
+
+## Decisions
+
+- **"Under half" without a declared count now compares with the filtered AI list.** 5 photos found, AI list of 8 for this
+  car plus 6 others: the 5 stay, because 5 is at least half of 8. That is the rule as written ("only count").
+- **The filter warning prints only when the AI list could have replaced the reader's photos**, not on every pull with a
+  stock image in the AI list. None of the 20 saved responses prints it.
+- **`<a>` was added for Toyota only.** The placeholder rule is shared, so it also applies to Cars Commerce.
+
+## Problems hit
+
+- My Follow-up 2 note "one marketing picture is used on two slides" was wrong. The reader was crediting the next slide's
+  picture to the slide before it, and I tuned a rule around that bug instead of looking at the HTML.
+
+## Needs review
+
+1. **If a platform drops the VIN from its photo URLs, a lone thumbnail wins over a good AI list again.** The cost the
+   reviewer named. The `ignoring N of the M AI photos` warning is how it would show up in the logs.
+2. **A stock or marketing picture really used on two slides now gives a false shortfall warning**, and if those slides
+   outnumber the car's photos, the AI list is considered (this car's photos only). Not seen on any saved page.
+3. A placeholder on exactly one slide is still not counted. It cannot be told apart from a marketing slide.
+4. Not fixed, not asked for: a lone stock slide and a video slide still give a false warning (rest of L3), and L4
+   (`docs/STATE.md`, `[scrape_url]` printing the query, the session link in 96dbef5).
+5. Dealer.com live canaries were not run.
+
+## Verify output
+
+The 20 saved results the reviewer used are in the same data folder: `r1`, `r2`, `l1`, `l2`, 5 pages each. The 20-replay is
+`replay.py` with only its tag list changed. `no-www` = the saved DealerOn pages asked for without `www.`.
+`counts removed` = the declared count and slide numbers taken out. `stripped` / `moved` = as in Follow-up 2.
+
+```
+### REPLAY 10
+exit 0
+PASS r1 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   55.5ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24
+PASS r1 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  116.9ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=30 page_shows=30 tried=dealeron-inventoryphotos:30
+PASS r1 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  181.1ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24
+PASS r1 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   56.9ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=11 page_shows=11 tried=dealeron-inventoryphotos:11
+PASS r1 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  191.2ms
+      log: [gallery] reader=setoyota-portphotos photos=33 page_shows=33 tried=dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:33
+PASS r2 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   56.4ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24
+PASS r2 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  107.0ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=30 page_shows=30 tried=dealeron-inventoryphotos:30
+PASS r2 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  113.8ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24
+PASS r2 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   52.3ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=11 page_shows=11 tried=dealeron-inventoryphotos:11
+PASS r2 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  188.5ms
+      log: [gallery] reader=setoyota-portphotos photos=33 page_shows=33 tried=dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:33
+ALL PASS
+### REPLAY 20
+exit 0
+PASS r1 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   56.1ms
+PASS r1 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  117.0ms
+PASS r1 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  182.3ms
+PASS r1 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   51.9ms
+PASS r1 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  187.2ms
+PASS r2 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   56.5ms
+PASS r2 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  107.2ms
+PASS r2 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  113.4ms
+PASS r2 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   52.0ms
+PASS r2 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  187.2ms
+PASS l1 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   58.3ms
+PASS l1 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  114.8ms
+PASS l1 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  176.6ms
+PASS l1 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   49.2ms
+PASS l1 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  188.6ms
+PASS l2 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   54.4ms
+PASS l2 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True   73.6ms
+PASS l2 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  181.0ms
+PASS l2 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   49.4ms
+PASS l2 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  187.3ms
+ALL PASS
+WARNING lines: 0
+### ITEM 3 GATE: 12 responses, e46468c vs new
+r1 Braman     old photos/page_shows 24 24 | new 24 24 | same list: True
+r1 Greenacres old photos/page_shows 24 24 | new 24 24 | same list: True
+r1 Toyota     old photos/page_shows 33 33 | new 33 33 | same list: True
+r2 Braman     old photos/page_shows 24 24 | new 24 24 | same list: True
+r2 Greenacres old photos/page_shows 24 24 | new 24 24 | same list: True
+r2 Toyota     old photos/page_shows 33 33 | new 33 33 | same list: True
+l1 Braman     old photos/page_shows 24 24 | new 24 24 | same list: True
+l1 Greenacres old photos/page_shows 24 24 | new 24 24 | same list: True
+l1 Toyota     old photos/page_shows 33 33 | new 33 33 | same list: True
+l2 Braman     old photos/page_shows 24 24 | new 24 24 | same list: True
+l2 Greenacres old photos/page_shows 24 24 | new 24 24 | same list: True
+l2 Toyota     old photos/page_shows 33 33 | new 33 33 | same list: True
+ALL 12 SAME
+### FULL SUITE
+FAILED api/test_usage_status.py::TestUsageStatus::test_healthy_subscriber_reports_ok_and_remaining
+FAILED api/test_usage_status.py::TestUsageStatus::test_exhausted_allowance_reports_quota_exhausted
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_three_concurrent_scrubs_against_one_unit_grant_exactly_one
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_naive_implementation_overgrants_proving_the_test_detects_it
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_allowance_exhausts_then_credits_take_over
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_credits_not_touched_when_not_allowed
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_same_request_id_replays_instead_of_double_charging
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_concurrent_retries_of_one_request_id_charge_once
+ERROR api/test_usage_concurrency.py::TestGrant::test_purchase_adds_credits_and_writes_a_ledger_row
+ERROR api/test_usage_concurrency.py::TestGrant::test_replayed_stripe_event_does_not_double_grant
+ERROR api/test_usage_concurrency.py::TestGrant::test_three_concurrent_deliveries_of_one_event_grant_once
+ERROR api/test_usage_concurrency.py::TestGrant::test_granted_credits_are_immediately_spendable
+ERROR api/test_usage_concurrency.py::TestGrant::test_unknown_user_is_not_granted
+ERROR api/test_usage_concurrency.py::TestGrant::test_non_positive_units_raise
+ERROR api/test_usage_concurrency.py::TestRefund::test_refund_returns_allowance_and_is_not_repeatable
+ERROR api/test_usage_concurrency.py::TestRefund::test_refund_returns_credits_to_balance
+2 failed, 279 passed, 389 warnings, 14 errors in 7.45s
+### SCRAPE FILE, new code
+143 passed, 1 warning in 1.74s
+### SAME TESTS, OLD main.py (e46468c)
+FAILED TestScrapeUrlDealerOnGallery::test_www_and_no_www_are_the_same_host[holmanhonda.com-www.holmanhonda.com]
+FAILED TestScrapeUrlDealerOnGallery::test_www_and_no_www_are_the_same_host[www.holmanhonda.com-holmanhonda.com]
+FAILED TestScrapeUrlDealerOnGallery::test_www_and_no_www_are_the_same_host[HolmanHonda.com-WWW.holmanhonda.com]
+FAILED TestScrapeUrlDealerOnGallery::test_truly_different_host_is_still_dropped_without_www[www.evil.test]
+FAILED TestScrapeUrlDealerOnGallery::test_truly_different_host_is_still_dropped_without_www[evil.test]
+FAILED TestScrapeUrlDealerOnGallery::test_truly_different_host_is_still_dropped_without_www[photos.holmanhonda.com]
+FAILED TestScrapeUrlDealerOnGallery::test_truly_different_host_is_still_dropped_without_www[www.www.holmanhonda.com]
+FAILED TestScrapeUrlDealerOnGallery::test_truly_different_host_is_still_dropped_without_www[wwwholmanhonda.com]
+FAILED TestScrapeUrlDealerOnGallery::test_truly_different_host_is_still_dropped_without_www[www.holmanhonda.com.evil.test]
+FAILED TestScrapeUrlDealerOnGallery::test_truly_different_host_is_still_dropped_without_www[www2.holmanhonda.com]
+FAILED TestScrapeUrlSetoyotaGallery::test_marketing_slide_before_the_photos_gives_no_false_warning
+FAILED TestScrapeUrlSetoyotaGallery::test_placeholder_on_under_half_of_the_slides_warns
+FAILED TestScrapeUrlUnderHalfFallback::test_placeholder_on_half_or_fewer_of_the_slides_still_counts[2]
+FAILED TestScrapeUrlUnderHalfFallback::test_placeholder_on_half_or_fewer_of_the_slides_still_counts[11]
+FAILED TestScrapeUrlUnderHalfFallback::test_placeholder_on_half_or_fewer_of_the_slides_still_counts[12]
+FAILED TestScrapeUrlOnlyThisCarsAiPhotos::test_5_of_5_correct_photos_beat_11_of_another_car[another-car]
+FAILED TestScrapeUrlOnlyThisCarsAiPhotos::test_5_of_5_correct_photos_beat_11_of_another_car[5-right-6-wrong]
+FAILED TestScrapeUrlOnlyThisCarsAiPhotos::test_5_of_5_correct_photos_beat_11_of_another_car[stock-images]
+FAILED TestScrapeUrlOnlyThisCarsAiPhotos::test_more_ai_photos_of_this_car_are_used_without_the_other_cars
+FAILED TestScrapeUrlOnlyThisCarsAiPhotos::test_a_declared_count_uses_the_same_filter[5-5]
+FAILED TestScrapeUrlOnlyThisCarsAiPhotos::test_a_declared_count_uses_the_same_filter[6-6]
+FAILED TestScrapeUrlOnlyThisCarsAiPhotos::test_another_widgets_count_cannot_bring_in_another_car
+FAILED TestScrapeUrlOnlyThisCarsAiPhotos::test_the_ai_results_vin_is_used_when_the_url_has_none
+23 failed, 120 passed, 1 warning in 2.39s
+### DEALER.COM, main vs branch
+main lines 13 to 360 (function at 323) a44bb95f82b70ed9a2cfa5fd21ae4866b06992b969f75fa4990f007a78f0f444
+branch lines 13 to 360 (function at 323) a44bb95f82b70ed9a2cfa5fd21ae4866b06992b969f75fa4990f007a78f0f444
+### REAL PAGES, EDITED: e46468c
+no-www r1 AutoNation AI full: 30 llm-extract | AI 5: 5 llm-extract | AI 0: 1 dealeron-inventoryphotos
+no-www r1 Doral Kia  AI full: 11 llm-extract | AI 5: 5 llm-extract | AI 0: 1 dealeron-inventoryphotos
+no-www r2 AutoNation AI full: 30 llm-extract | AI 5: 5 llm-extract | AI 0: 1 dealeron-inventoryphotos
+no-www r2 Doral Kia  AI full: 11 llm-extract | AI 5: 5 llm-extract | AI 0: 1 dealeron-inventoryphotos
+no-www l1 AutoNation AI full: 30 llm-extract | AI 5: 5 llm-extract | AI 0: 1 dealeron-inventoryphotos
+no-www l1 Doral Kia  AI full: 11 llm-extract | AI 5: 5 llm-extract | AI 0: 1 dealeron-inventoryphotos
+no-www l2 AutoNation AI full: 30 llm-extract | AI 5: 5 llm-extract | AI 0: 1 dealeron-inventoryphotos
+no-www l2 Doral Kia  AI full: 11 llm-extract | AI 5: 5 llm-extract | AI 0: 1 dealeron-inventoryphotos
+counts removed r1 [24, 30, 24, 11, 33]
+counts removed r2 [24, 30, 24, 11, 33]
+counts removed l1 [24, 30, 24, 11, 33]
+counts removed l2 [24, 30, 24, 11, 33]
+### REAL PAGES, EDITED: new code
+no-www r1 AutoNation AI full: 30 dealeron-inventoryphotos | AI 5: 30 dealeron-inventoryphotos | AI 0: 30 dealeron-inventoryphotos
+no-www r1 Doral Kia  AI full: 11 dealeron-inventoryphotos | AI 5: 11 dealeron-inventoryphotos | AI 0: 11 dealeron-inventoryphotos
+no-www r2 AutoNation AI full: 30 dealeron-inventoryphotos | AI 5: 30 dealeron-inventoryphotos | AI 0: 30 dealeron-inventoryphotos
+no-www r2 Doral Kia  AI full: 11 dealeron-inventoryphotos | AI 5: 11 dealeron-inventoryphotos | AI 0: 11 dealeron-inventoryphotos
+no-www l1 AutoNation AI full: 30 dealeron-inventoryphotos | AI 5: 30 dealeron-inventoryphotos | AI 0: 30 dealeron-inventoryphotos
+no-www l1 Doral Kia  AI full: 11 dealeron-inventoryphotos | AI 5: 11 dealeron-inventoryphotos | AI 0: 11 dealeron-inventoryphotos
+no-www l2 AutoNation AI full: 30 dealeron-inventoryphotos | AI 5: 30 dealeron-inventoryphotos | AI 0: 30 dealeron-inventoryphotos
+no-www l2 Doral Kia  AI full: 11 dealeron-inventoryphotos | AI 5: 11 dealeron-inventoryphotos | AI 0: 11 dealeron-inventoryphotos
+counts removed r1 [24, 30, 24, 11, 33]
+counts removed r2 [24, 30, 24, 11, 33]
+counts removed l1 [24, 30, 24, 11, 33]
+counts removed l2 [24, 30, 24, 11, 33]
+r1 Braman     stripped images=24 src=llm-extract raw_ai=24 all_this_car=True tried=cars-commerce:1(under-half) warnings=1
+r1 Braman     moved    images=24 src=llm-extract raw_ai=24 all_this_car=True tried=cars-commerce:1(under-half) warnings=1
+r1 Greenacres stripped images=10 src=llm-extract raw_ai=10 all_this_car=True tried=cars-commerce:1(under-half) warnings=1
+r1 Greenacres moved    images=10 src=llm-extract raw_ai=10 all_this_car=True tried=cars-commerce:1(under-half) warnings=1
+r2 Braman     stripped images=25 src=llm-extract raw_ai=25 all_this_car=True tried=cars-commerce:1(under-half) warnings=1
+r2 Braman     moved    images=25 src=llm-extract raw_ai=25 all_this_car=True tried=cars-commerce:1(under-half) warnings=1
+r2 Greenacres stripped images=24 src=llm-extract raw_ai=26 all_this_car=True tried=cars-commerce:1(under-half) warnings=2
+r2 Greenacres moved    images=24 src=llm-extract raw_ai=26 all_this_car=True tried=cars-commerce:1(under-half) warnings=2
+speed <a only       5 MB    256 ms
+speed <a only      10 MB    507 ms
+speed <a data-src   5 MB    103 ms
+speed <a data-src  10 MB    205 ms
+speed <<<<          5 MB    437 ms
+speed <<<<         10 MB    884 ms
+speed slides        5 MB    114 ms
+speed slides       10 MB    229 ms
+```
+
+Before this follow-up: 2 failed, 257 passed, 14 errors. Now 2 failed, 279 passed, 14 errors: the same 2 failures and 14
+errors by name, 22 more passes (23 new, 1 removed). Bytecode writing was off, so the tracked `.pyc` was not touched.
+
+## Lesson
+
+When a rule needs an odd exception to fit real data, check the data first. "More than half of the slides" existed only
+because I trusted a wrong count. One look at the Toyota HTML showed the `<a data-src>` that caused it.
+
+**Try writing yourself:** a test that a reader with zero photos still returns the whole AI list, even when none of its
+URLs contain the VIN. Hint: use `_ai_list(5, OTHER_VIN)` with a page that has no photos, and expect all 5 back.
+
+## Next task
+
+Merge, update `docs/STATE.md`, deploy, then run `api/live_smoke.py` (billed) and watch the logs for `ignoring`.

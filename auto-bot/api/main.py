@@ -443,7 +443,7 @@ def _extract_dealeron_gallery(
         url = base + m.group("photo")
         # Checked before it is stored, so a copy on the wrong host can't take
         # the place of a good copy of the same photo further down the page.
-        if _is_wellformed_photo_url(url, parsed_url.hostname):
+        if _is_wellformed_photo_url(url, parsed_url.hostname, ignore_www=True):
             chosen[key] = url
 
     return [url for _, url in sorted(chosen.items())], declared
@@ -459,11 +459,21 @@ _URL_CHARS_RE = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
 _BAD_PERCENT_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
 
-def _is_wellformed_photo_url(url: str, expected_host: str) -> bool:
+def _without_www(host: str) -> str:
+    """`host` in lower case, minus one leading "www."."""
+    host = host.lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def _is_wellformed_photo_url(url: str, expected_host: str, ignore_www: bool = False) -> bool:
     """True only for a clean https URL on exactly `expected_host` (no other
     host, no user:password@, no odd port, no stray characters). Every photo a
     reader returns goes through this, so a mangled or re-hosted URL is dropped
-    rather than handed to the app, where it would fail to download."""
+    rather than handed to the app, where it would fail to download.
+
+    `ignore_www` treats www.example.com and example.com as the same host, for
+    a dealer's own site: the page link may lack the www. its photos have. Any
+    other subdomain is still a different host."""
     if not isinstance(url, str) or not url or len(url) > 2048:
         return False
     if not _URL_CHARS_RE.fullmatch(url) or _BAD_PERCENT_RE.search(url):
@@ -473,9 +483,12 @@ def _is_wellformed_photo_url(url: str, expected_host: str) -> bool:
         port = parts.port
     except ValueError:
         return False
+    host, wanted_host = parts.hostname or "", (expected_host or "").lower()
+    if ignore_www:
+        host, wanted_host = _without_www(host), _without_www(wanted_host)
     return (
         parts.scheme == "https"
-        and (parts.hostname or "") == (expected_host or "").lower()
+        and host == wanted_host
         and parts.username is None
         and parts.password is None
         and port in (None, 443)
@@ -504,9 +517,9 @@ def _read_slotted_gallery(
     the page has it; how many gallery slides show this car). A slide counts
     unless its image is clearly some other picture: a stock image, another
     host. A slide with an unreadable image, with a lazy-load placeholder (the
-    same other picture on most of the slides), or with this car's VIN in a URL form
-    photo_re doesn't know, still counts, so a shortfall shows up in the warning
-    instead of hiding.
+    same other picture on two or more slides), or with this car's VIN in a URL
+    form photo_re doesn't know, still counts, so a shortfall shows up in the
+    warning instead of hiding.
     """
     wanted = (target_vin or "").strip().upper()
     if not raw_html or not wanted:
@@ -555,13 +568,12 @@ def _read_slotted_gallery(
             elif seen[1] and not is_thumb:
                 seen[0], seen[1] = clean, False   # upgrade to full size, keep position
 
-    # One other picture on more than half of the slides is a placeholder, not a
-    # stock or marketing image, so those slides count after all. (Two slides
-    # sharing a marketing image is normal: toyotaofhollywood.com does that.)
+    # The same other picture on two or more slides is a placeholder, not a stock
+    # or marketing image, so those slides count after all.
     repeats: dict = {}
     for url in other_slots.values():
         repeats[url] = repeats.get(url, 0) + 1
-    not_this_car = sum(n for n in repeats.values() if n * 2 <= len(slots))
+    not_this_car = sum(1 for n in repeats.values() if n == 1)
     page_shows = len(slots) - not_this_car if slots else None
     return [u for u, _ in photos.values()], page_shows
 
@@ -600,7 +612,9 @@ def _extract_carscommerce_gallery(
 #   https://portphotos.setoyota.com/portphoto/Processed/{id}/{VIN}/Interior/INT_Interior_….Jpeg
 # High and Low are different camera heights, not sizes, so both are kept. The
 # slider (id="vdp-slider-img-N") also carries OEM marketing slides on other
-# hosts; those are neither returned nor counted.
+# hosts; those are neither returned nor counted. Each slide is wrapped in its own
+# <a data-src="...">, so here <a> starts a new image too: without it the next
+# slide's picture is credited to the slide before it.
 _SET_HOST = "portphotos.setoyota.com"
 _SET_PHOTO_RE = re.compile(
     r"https://portphotos\.setoyota\.com/portphoto/(?:[A-Za-z0-9_-]{1,40}/){1,6}?"
@@ -608,7 +622,7 @@ _SET_PHOTO_RE = re.compile(
     re.IGNORECASE,
 )
 _SET_SCAN_RE = re.compile(
-    r"(?P<tag><(?:img|source|script|iframe|video|audio|embed|input)\b)"
+    r"(?P<tag><(?:a|img|source|script|iframe|video|audio|embed|input)\b)"
     r'|\b(?:data-src|src)\s*=\s*"(?P<attr>[^"<>]{1,2048})"'
     r"|(?P<url>https://portphotos\.setoyota\.com/[^\s\"'<>\\,()]{1,400})"
     r'|id="vdp-slider-img-(?P<slot>\d{1,4})"',
@@ -663,14 +677,19 @@ def _pick_gallery(
     The first reader that finds at least half of the expected count wins. The
     expected count is what the page declares, else the length of the AI list.
     If every reader falls short, the AI list is used only when it is longer
-    than the best of them: a partial list of this car's own photos beats an
-    even shorter unvalidated one. No photos from any reader: the AI list."""
+    than the best of them.
+
+    Once a reader has found a photo of this car, only AI photos with this car's
+    VIN in the URL are counted or returned: a missing photo is better than a
+    stock image, a banner or another car on the listing. No photos from any
+    reader: the whole AI list."""
     ai_photos = _ai_photo_list(vehicle)
     ai_vin = str(vehicle.get("vin") or "").strip().upper()
     if not _VIN_IN_URL_RE.fullmatch(ai_vin):
         ai_vin = ""             # "N/A", a stock number...
 
     tried: List[str] = []
+    usable_ai = ai_photos       # narrowed to this car's once a reader finds it
     best: Tuple[List[str], str, Optional[int]] = ([], "", None)
     for name, reader, ai_vin_ok in _HTML_PHOTO_READERS:
         vin = target_vin or (ai_vin if ai_vin_ok else "")
@@ -692,7 +711,19 @@ def _pick_gallery(
         # 0 is not a count of this car's gallery: no slide could be matched.
         declared = declared or None
         expected = len(ai_photos) if declared is None else declared
-        if len(photos) * 2 >= expected and photos:
+        if photos and len(photos) * 2 < expected:
+            # The AI list is now a candidate to replace this car's own photos.
+            usable_ai = [u for u in ai_photos if vin in u.upper()]
+            if len(usable_ai) < len(ai_photos):
+                print(
+                    f"[gallery] WARNING reader={name} found {len(photos)} photos; ignoring "
+                    f"{len(ai_photos) - len(usable_ai)} of the {len(ai_photos)} AI photos, whose URLs "
+                    f"do not have this car's VIN | url={_url_for_log(page_url)}",
+                    flush=True,
+                )
+            if declared is None:
+                expected = len(usable_ai)
+        if photos and len(photos) * 2 >= expected:
             tried.append(f"{name}:{len(photos)}")
             return photos, name, declared, tried
         tried.append(f"{name}:{len(photos)}" + ("(under-half)" if photos else ""))
@@ -702,15 +733,15 @@ def _pick_gallery(
             basis = "in the AI list" if declared is None else "the page shows"
             print(
                 f"[gallery] WARNING reader={name} found {len(photos)} photos, under half of "
-                f"the {expected} {basis} (AI list has {len(ai_photos)}) | url={_url_for_log(page_url)}",
+                f"the {expected} {basis} (AI list has {len(usable_ai)}) | url={_url_for_log(page_url)}",
                 flush=True,
             )
         if len(photos) > len(best[0]):
             best = (photos, name, declared)
 
-    if best[0] and len(ai_photos) <= len(best[0]):
+    if best[0] and len(usable_ai) <= len(best[0]):
         return best + (tried,)
-    return ai_photos, "llm-extract", None, tried
+    return usable_ai, "llm-extract", None, tried
 
 
 _FC_SCHEMA = {
