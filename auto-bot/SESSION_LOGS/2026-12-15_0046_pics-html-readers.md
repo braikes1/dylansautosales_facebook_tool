@@ -780,3 +780,249 @@ URLs contain the VIN. Hint: use `_ai_list(5, OTHER_VIN)` with a page that has no
 ## Next task
 
 Merge, update `docs/STATE.md`, deploy, then run `api/live_smoke.py` (billed) and watch the logs for `ignoring`.
+
+---
+
+# Follow-up 4 (2026-12-16): fixes for the third review (of b31a72b)
+
+Same branch. No live calls, no Firecrawl changes, no new dependencies, not pushed.
+Input: `2026-12-16_pics-html-readers_REVIEW3.md`.
+
+## What changed (`api/main.py` gallery code and `api/test_scrape_endpoints.py` only)
+
+| Item | Change |
+|---|---|
+| 1. Stray photo (F1) | A reader ends the search early only if its page declares a count and it found at least half of it. Otherwise all readers run and the one with the most photos is compared with the AI list. The half rule, the VIN filter and the zero-photo fallback are unchanged. |
+| 2. Same stock picture twice (F3) | A repeated picture counts as a placeholder only if its file name says so (blank, placeholder, spinner, loading, 1x1...) or it fills more than half of the slides. A `/stock-images/` picture never does. |
+| 2. No photo twice | `_ai_photo_list` drops a repeated URL, and the thumbnail copy of a Cars Commerce photo that is also there in full size. Order is kept. |
+| 3. Lone thumbnail (F2) | Behavior unchanged, now documented by a test. |
+| 4. Layout findings | F4 fixed with one line. F5 left. See below. |
+
+## Decisions
+
+- **The fix described in the review was not enough, so item 1 goes further.** It kept "half of the AI list" as a reason to
+  stop early. On all 4 saved Toyota pages one stray photo still gave 1 instead of 33 when the AI list was empty or had 2
+  banners. Without a declared count there is no proof that a reader found the whole gallery, so it no longer stops the search.
+- **Repeats are matched on more than the URL.** The AI list of the saved Braman pages r2 and l2 really holds one photo as a
+  thumbnail and again in full size, at two URLs. Other repeats are matched on the exact URL only, because `photo?id=1`
+  and `photo?id=2` are different photos.
+- **Exact repeats are now also dropped in the plain AI fallback**, so this reaches sites without a reader.
+
+## Item 4: the two layout findings, both reproduced
+
+| Finding | e46468c | b31a72b | Now |
+|---|---|---|---|
+| F4: 24 photos + 2 stock slides with the real picture in `data-src` and a blank `src` after it | shows 24 | shows 26, false warning | shows 24 |
+| F5: Toyota, 10 photos + 10 marketing slides, number on the `<a>`, picture only inside it | shows 11, false warning | shows 20, false warning | **shows 20, false warning** |
+
+- **F5 is not fixed.** It needs the slide number carried from one tag to the next, and then an unrelated picture after a
+  slide could be credited to it. Photos are right, and the saved pages put the number on the `<img>`.
+
+## Tests
+
+- 19 new cases. 17 fail on b31a72b and pass now. The 2 lone-thumbnail cases pass on both, as asked.
+- `test_marketing_picture_used_on_two_slides_is_not_counted` is back, now also checking the photos.
+- **1 existing test changed:** `test_dealeron_reader_runs_before_cars_commerce` had 3 DealerOn photos with no declared count
+  beating a full 24-photo gallery, which is the F1 bug. Its page now declares 3. The assertions are the same.
+
+## Needs review
+
+1. **A placeholder with an ordinary name on half or fewer of the slides is missed again**, as in e46468c. A page cannot tell
+   it from a stock picture used twice. No saved page has one.
+2. A marketing picture (not `/stock-images/`) on more than half of the slides still counts as a placeholder.
+3. Pages without a declared count now run all three readers. Worst case, three passes over 5 MB of hostile input: 1.2 s.
+4. If a full gallery and a stray photo are on one page and the stray one's slide declares a count first, that reader can
+   still win. Not seen. The saved pages each match one reader.
+5. Still open: F6 (VIN only in the query), F7, F8, the `[scrape_url]` query string, `docs/STATE.md`.
+
+## Problems hit
+
+- The tracked `.pyc` changed during this work. The automatic VERIFY run after the b31a72b commit rewrote it (its time is
+  6 seconds after that commit's log entry), not these tests. Not committed.
+
+## Verify output
+
+`RANDOM PAGES`: made-up pages through `_pick_gallery` on b31a72b and the new code. Pages of one platform must give the same
+photos; mixed pages must never lose photos, repeat one, or return another car's.
+
+```
+### REPLAY 10
+exit 0
+PASS r1 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   59.1ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24
+PASS r1 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  124.3ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=30 page_shows=30 tried=dealeron-inventoryphotos:30
+PASS r1 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  202.2ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24
+PASS r1 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   53.5ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=11 page_shows=11 tried=dealeron-inventoryphotos:11
+PASS r1 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  200.7ms
+      log: [gallery] reader=setoyota-portphotos photos=33 page_shows=33 tried=dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:33
+PASS r2 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   58.8ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24
+PASS r2 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  116.5ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=30 page_shows=30 tried=dealeron-inventoryphotos:30
+PASS r2 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  122.1ms
+      log: [gallery] reader=cars-commerce photos=24 page_shows=24 tried=dealeron-inventoryphotos:0,cars-commerce:24
+PASS r2 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   54.8ms
+      log: [gallery] reader=dealeron-inventoryphotos photos=11 page_shows=11 tried=dealeron-inventoryphotos:11
+PASS r2 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  204.7ms
+      log: [gallery] reader=setoyota-portphotos photos=33 page_shows=33 tried=dealeron-inventoryphotos:0,cars-commerce:0,setoyota-portphotos:33
+ALL PASS
+### REPLAY 20
+exit 0
+PASS r1 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   59.3ms
+PASS r1 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  123.3ms
+PASS r1 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  193.1ms
+PASS r1 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   55.5ms
+PASS r1 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  200.8ms
+PASS r2 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   59.0ms
+PASS r2 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  114.0ms
+PASS r2 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  120.7ms
+PASS r2 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   56.5ms
+PASS r2 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  200.6ms
+PASS l1 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   61.7ms
+PASS l1 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True  122.8ms
+PASS l1 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  184.5ms
+PASS l1 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   51.3ms
+PASS l1 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  200.6ms
+PASS l2 Braman      photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True   57.1ms
+PASS l2 AutoNation  photos=30 expect=30 dupes=0 stock/other-car=0 malformed=0 page_order=True   78.3ms
+PASS l2 Greenacres  photos=24 expect=24 dupes=0 stock/other-car=0 malformed=0 page_order=True  187.7ms
+PASS l2 Doral Kia   photos=11 expect=11 dupes=0 stock/other-car=0 malformed=0 page_order=True   54.0ms
+PASS l2 Toyota      photos=33 expect=33 dupes=0 stock/other-car=0 malformed=0 page_order=True  198.9ms
+ALL PASS
+WARNING lines: 0
+photos, page counts and log lines identical to e46468c on all 20
+### STRAY PHOTO ON THE SAVED TOYOTA PAGES: b31a72b
+  Toyota r1 + 1 stray Cars Commerce thumbnail real AI: 33 | AI empty: 1 | AI 2 banners: 1 | AI 25 stock: 1
+  Toyota r1 + 1 stray DealerOn photo          real AI: 33 | AI empty: 1 | AI 2 banners: 1 | AI 25 stock: 1
+  Toyota r2 + 1 stray Cars Commerce thumbnail real AI: 33 | AI empty: 1 | AI 2 banners: 1 | AI 25 stock: 1
+  Toyota r2 + 1 stray DealerOn photo          real AI: 33 | AI empty: 1 | AI 2 banners: 1 | AI 25 stock: 1
+  Toyota l1 + 1 stray Cars Commerce thumbnail real AI: 1 | AI empty: 1 | AI 2 banners: 1 | AI 25 stock: 1
+  Toyota l1 + 1 stray DealerOn photo          real AI: 1 | AI empty: 1 | AI 2 banners: 1 | AI 25 stock: 1
+  Toyota l2 + 1 stray Cars Commerce thumbnail real AI: 1 | AI empty: 1 | AI 2 banners: 1 | AI 25 stock: 1
+  Toyota l2 + 1 stray DealerOn photo          real AI: 1 | AI empty: 1 | AI 2 banners: 1 | AI 25 stock: 1
+### STRAY PHOTO ON THE SAVED TOYOTA PAGES: new code
+  Toyota r1 + 1 stray Cars Commerce thumbnail real AI: 33 | AI empty: 33 | AI 2 banners: 33 | AI 25 stock: 33
+  Toyota r1 + 1 stray DealerOn photo          real AI: 33 | AI empty: 33 | AI 2 banners: 33 | AI 25 stock: 33
+  Toyota r2 + 1 stray Cars Commerce thumbnail real AI: 33 | AI empty: 33 | AI 2 banners: 33 | AI 25 stock: 33
+  Toyota r2 + 1 stray DealerOn photo          real AI: 33 | AI empty: 33 | AI 2 banners: 33 | AI 25 stock: 33
+  Toyota l1 + 1 stray Cars Commerce thumbnail real AI: 33 | AI empty: 33 | AI 2 banners: 33 | AI 25 stock: 33
+  Toyota l1 + 1 stray DealerOn photo          real AI: 33 | AI empty: 33 | AI 2 banners: 33 | AI 25 stock: 33
+  Toyota l2 + 1 stray Cars Commerce thumbnail real AI: 33 | AI empty: 33 | AI 2 banners: 33 | AI 25 stock: 33
+  Toyota l2 + 1 stray DealerOn photo          real AI: 33 | AI empty: 33 | AI 2 banners: 33 | AI 25 stock: 33
+### FULL SUITE
+FAILED api/test_usage_status.py::TestUsageStatus::test_healthy_subscriber_reports_ok_and_remaining
+FAILED api/test_usage_status.py::TestUsageStatus::test_exhausted_allowance_reports_quota_exhausted
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_three_concurrent_scrubs_against_one_unit_grant_exactly_one
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_naive_implementation_overgrants_proving_the_test_detects_it
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_allowance_exhausts_then_credits_take_over
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_credits_not_touched_when_not_allowed
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_same_request_id_replays_instead_of_double_charging
+ERROR api/test_usage_concurrency.py::TestConcurrentConsume::test_concurrent_retries_of_one_request_id_charge_once
+ERROR api/test_usage_concurrency.py::TestGrant::test_purchase_adds_credits_and_writes_a_ledger_row
+ERROR api/test_usage_concurrency.py::TestGrant::test_replayed_stripe_event_does_not_double_grant
+ERROR api/test_usage_concurrency.py::TestGrant::test_three_concurrent_deliveries_of_one_event_grant_once
+ERROR api/test_usage_concurrency.py::TestGrant::test_granted_credits_are_immediately_spendable
+ERROR api/test_usage_concurrency.py::TestGrant::test_unknown_user_is_not_granted
+ERROR api/test_usage_concurrency.py::TestGrant::test_non_positive_units_raise
+ERROR api/test_usage_concurrency.py::TestRefund::test_refund_returns_allowance_and_is_not_repeatable
+ERROR api/test_usage_concurrency.py::TestRefund::test_refund_returns_credits_to_balance
+2 failed, 298 passed, 427 warnings, 14 errors in 7.87s
+same 2 failures and 14 errors by name as before
+### SCRAPE FILE, new code
+162 passed, 1 warning in 1.98s
+### SAME TESTS, OLD main.py (b31a72b)
+FAILED TestScrapeUrlCarsCommerceGallery::test_same_stock_picture_on_several_slides_is_not_counted[24-2]
+FAILED TestScrapeUrlCarsCommerceGallery::test_same_stock_picture_on_several_slides_is_not_counted[1-3]
+FAILED TestScrapeUrlCarsCommerceGallery::test_blank_src_after_the_stock_picture_is_ignored
+FAILED TestScrapeUrlSetoyotaGallery::test_marketing_picture_used_on_two_slides_is_not_counted
+FAILED TestScrapeUrlStrayPhotoFromAnotherPlatform::test_toyota_page_still_returns_its_full_gallery[0-dealeron]
+FAILED TestScrapeUrlStrayPhotoFromAnotherPlatform::test_toyota_page_still_returns_its_full_gallery[0-cars-commerce]
+FAILED TestScrapeUrlStrayPhotoFromAnotherPlatform::test_toyota_page_still_returns_its_full_gallery[2-dealeron]
+FAILED TestScrapeUrlStrayPhotoFromAnotherPlatform::test_toyota_page_still_returns_its_full_gallery[2-cars-commerce]
+FAILED TestScrapeUrlStrayPhotoFromAnotherPlatform::test_toyota_page_still_returns_its_full_gallery[4-dealeron]
+FAILED TestScrapeUrlStrayPhotoFromAnotherPlatform::test_toyota_page_still_returns_its_full_gallery[4-cars-commerce]
+FAILED TestScrapeUrlStrayPhotoFromAnotherPlatform::test_toyota_page_still_returns_its_full_gallery[25-dealeron]
+FAILED TestScrapeUrlStrayPhotoFromAnotherPlatform::test_toyota_page_still_returns_its_full_gallery[25-cars-commerce]
+FAILED TestScrapeUrlStrayPhotoFromAnotherPlatform::test_the_fuller_reader_wins_when_neither_declares_a_count
+FAILED TestScrapeUrlStrayPhotoFromAnotherPlatform::test_a_stray_slide_that_declares_one_photo_does_not_end_the_search
+FAILED TestScrapeUrlNoPhotoTwice::test_two_sizes_in_the_ai_list_do_not_replace_a_full_gallery
+FAILED TestScrapeUrlNoPhotoTwice::test_ai_list_repeats_are_dropped_in_order
+FAILED TestScrapeUrlNoPhotoTwice::test_the_plain_ai_fallback_drops_exact_repeats_only
+17 failed, 145 passed, 1 warning in 2.47s
+### DEALER.COM, main vs branch
+main lines 13 to 360 (function at 323) a44bb95f82b70ed9a2cfa5fd21ae4866b06992b969f75fa4990f007a78f0f444
+branch lines 13 to 360 (function at 323) a44bb95f82b70ed9a2cfa5fd21ae4866b06992b969f75fa4990f007a78f0f444
+### LAYOUT FINDINGS: b31a72b
+  F4 24 own + 2: data-src=stock, then src=blank.gif              photos=24 page_shows=26 WARNING
+  F4 24 own + 2: src=blank.gif, then data-src=stock              photos=24 page_shows=24 
+  F4 24 own + 2: data-src=stock, then src=b.png                  photos=24 page_shows=26 WARNING
+  F4 24 own + 2: src=b.png, then data-src=stock                  photos=24 page_shows=24 
+  F5 Toyota 10 own + 10 marketing, number and data-src on <a>    photos=10 page_shows=10 
+  F5 Toyota 10 own + 10 marketing, number on <a>, image only inside it photos=10 page_shows=20 WARNING
+  F3 5 own + 3 marketing x2, AI = the 5 in two sizes             photos=10 page_shows=unknown WARNING
+  F3 24 own + one stock picture on 2 slides                      photos=24 page_shows=26 WARNING
+### LAYOUT FINDINGS: new code
+  F4 24 own + 2: data-src=stock, then src=blank.gif              photos=24 page_shows=24 
+  F4 24 own + 2: src=blank.gif, then data-src=stock              photos=24 page_shows=24 
+  F4 24 own + 2: data-src=stock, then src=b.png                  photos=24 page_shows=24 
+  F4 24 own + 2: src=b.png, then data-src=stock                  photos=24 page_shows=24 
+  F5 Toyota 10 own + 10 marketing, number and data-src on <a>    photos=10 page_shows=10 
+  F5 Toyota 10 own + 10 marketing, number on <a>, image only inside it photos=10 page_shows=20 WARNING
+  F3 5 own + 3 marketing x2, AI = the 5 in two sizes             photos=5 page_shows=5 
+  F3 24 own + one stock picture on 2 slides                      photos=24 page_shows=24 
+### REAL PAGES, EDITED
+no-www r1 AutoNation AI full: 30 dealeron-inventoryphotos | AI 5: 30 dealeron-inventoryphotos | AI 0: 30 dealeron-inventoryphotos
+no-www r1 Doral Kia  AI full: 11 dealeron-inventoryphotos | AI 5: 11 dealeron-inventoryphotos | AI 0: 11 dealeron-inventoryphotos
+no-www r2 AutoNation AI full: 30 dealeron-inventoryphotos | AI 5: 30 dealeron-inventoryphotos | AI 0: 30 dealeron-inventoryphotos
+no-www r2 Doral Kia  AI full: 11 dealeron-inventoryphotos | AI 5: 11 dealeron-inventoryphotos | AI 0: 11 dealeron-inventoryphotos
+no-www l1 AutoNation AI full: 30 dealeron-inventoryphotos | AI 5: 30 dealeron-inventoryphotos | AI 0: 30 dealeron-inventoryphotos
+no-www l1 Doral Kia  AI full: 11 dealeron-inventoryphotos | AI 5: 11 dealeron-inventoryphotos | AI 0: 11 dealeron-inventoryphotos
+no-www l2 AutoNation AI full: 30 dealeron-inventoryphotos | AI 5: 30 dealeron-inventoryphotos | AI 0: 30 dealeron-inventoryphotos
+no-www l2 Doral Kia  AI full: 11 dealeron-inventoryphotos | AI 5: 11 dealeron-inventoryphotos | AI 0: 11 dealeron-inventoryphotos
+counts removed r1 [24, 30, 24, 11, 33]
+counts removed r2 [24, 30, 24, 11, 33]
+counts removed l1 [24, 30, 24, 11, 33]
+counts removed l2 [24, 30, 24, 11, 33]
+r1 Braman     stripped images=24 src=llm-extract raw_ai=24 all_this_car=True tried=cars-commerce:1 warnings=1
+r1 Braman     moved    images=24 src=llm-extract raw_ai=24 all_this_car=True tried=cars-commerce:1(under-half) warnings=1
+r1 Greenacres stripped images=10 src=llm-extract raw_ai=10 all_this_car=True tried=cars-commerce:1 warnings=1
+r1 Greenacres moved    images=10 src=llm-extract raw_ai=10 all_this_car=True tried=cars-commerce:1(under-half) warnings=1
+r2 Braman     stripped images=24 src=llm-extract raw_ai=25 all_this_car=True tried=cars-commerce:1 warnings=1
+r2 Braman     moved    images=24 src=llm-extract raw_ai=25 all_this_car=True tried=cars-commerce:1(under-half) warnings=1
+r2 Greenacres stripped images=24 src=llm-extract raw_ai=26 all_this_car=True tried=cars-commerce:1 warnings=2
+r2 Greenacres moved    images=24 src=llm-extract raw_ai=26 all_this_car=True tried=cars-commerce:1(under-half) warnings=2
+speed <a only       5 MB    283 ms
+speed <a only      10 MB    538 ms
+speed <a data-src   5 MB    109 ms
+speed <a data-src  10 MB    222 ms
+speed <<<<          5 MB    467 ms
+speed <<<<         10 MB    934 ms
+speed slides        5 MB    121 ms
+speed slides       10 MB    244 ms
+### RANDOM PAGES
+single-platform pages 6000, results different from b31a72b: 0
+mixed-platform pages 6000: more photos than b31a72b 776 | fewer 0 | repeated, wrong-car or changed-fallback results 0
+speed, all 3 readers, <             5 MB 1197 ms
+speed, all 3 readers, <            10 MB 2264 ms
+speed, all 3 readers, blank names   5 MB 299 ms
+speed, all 3 readers, blank names  10 MB 602 ms
+speed, all 3 readers, cc slides     5 MB 513 ms
+speed, all 3 readers, cc slides    10 MB 1042 ms
+```
+
+Before this follow-up: 2 failed, 279 passed, 14 errors. Now 2 failed, 298 passed, 14 errors: the same ones by name, 19 more passes.
+
+## Lesson
+
+"At least half of the AI list" looked like a check that a reader had found the gallery. With an empty AI list it checks
+nothing: half of 0 is 0. When a rule compares with a number that can be missing, try it with 0, 1 and 2.
+
+**Try writing yourself:** a test that one stray photo plus a full Cars Commerce gallery still returns 24 when the stray
+photo is Toyota's (the last reader). Hint: `_set_photo("Exterior/1/High")` in an `<img>`, then `_cc_html(24)`.
+
+## Next task
+
+Merge, update `docs/STATE.md`, deploy, then run `api/live_smoke.py` (billed) and watch the logs for `ignoring`.

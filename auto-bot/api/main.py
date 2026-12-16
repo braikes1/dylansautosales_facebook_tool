@@ -496,6 +496,16 @@ def _is_wellformed_photo_url(url: str, expected_host: str, ignore_www: bool = Fa
     )
 
 
+# File names lazy-loading scripts give the picture they show until the real one
+# loads (blank.gif, spinner.svg...).
+_PLACEHOLDER_NAME_RE = re.compile(
+    r"blank|placeholder|spacer|spinner|loading|loader|lazy|transparent|pixel|1x1", re.IGNORECASE)
+
+
+def _is_placeholder_name(url: str) -> bool:
+    return bool(_PLACEHOLDER_NAME_RE.search(url.split("?", 1)[0].rsplit("/", 1)[-1]))
+
+
 def _read_slotted_gallery(
     raw_html: str, scan_re: "re.Pattern", photo_re: "re.Pattern",
     host: str, target_vin: Optional[str],
@@ -516,10 +526,9 @@ def _read_slotted_gallery(
     Returns (photos of target_vin in page order, one per key, full size when
     the page has it; how many gallery slides show this car). A slide counts
     unless its image is clearly some other picture: a stock image, another
-    host. A slide with an unreadable image, with a lazy-load placeholder (the
-    same other picture on two or more slides), or with this car's VIN in a URL
-    form photo_re doesn't know, still counts, so a shortfall shows up in the
-    warning instead of hiding.
+    host. A slide with an unreadable image, with a lazy-load placeholder, or
+    with this car's VIN in a URL form photo_re doesn't know, still counts, so a
+    shortfall shows up in the warning instead of hiding.
     """
     wanted = (target_vin or "").strip().upper()
     if not raw_html or not wanted:
@@ -551,6 +560,7 @@ def _read_slotted_gallery(
             if wanted in url.upper():
                 current = "own"
                 other_slots.pop(slot, None)
+            elif current == "other" and _is_placeholder_name(url): continue  # blank src after the data-src
             elif current != "own" and url.lower().startswith(("https:", "http:", "//")):
                 current, other_url = "other", url   # stock image, OEM banner, another car...
                 if slot is not None:
@@ -568,12 +578,17 @@ def _read_slotted_gallery(
             elif seen[1] and not is_thumb:
                 seen[0], seen[1] = clean, False   # upgrade to full size, keep position
 
-    # The same other picture on two or more slides is a placeholder, not a stock
-    # or marketing image, so those slides count after all.
+    # The same other picture on several slides is a placeholder if its name says
+    # so or it fills more than half of the slides; those slides count after all.
+    # Any other repeat is a stock or marketing picture that is used twice.
     repeats: dict = {}
     for url in other_slots.values():
         repeats[url] = repeats.get(url, 0) + 1
-    not_this_car = sum(1 for n in repeats.values() if n == 1)
+    not_this_car = sum(
+        n for url, n in repeats.items()
+        if n == 1 or "/stock-images/" in url.lower()
+        or not (_is_placeholder_name(url) or n * 2 > len(slots))
+    )
     page_shows = len(slots) - not_this_car if slots else None
     return [u for u, _ in photos.values()], page_shows
 
@@ -652,20 +667,27 @@ def _url_for_log(url: str) -> str:
 
 
 def _ai_photo_list(vehicle: dict) -> List[str]:
-    """The AI extractor's photo list, minus relative URLs and site artwork.
+    """The AI extractor's photo list, minus relative URLs, site artwork and
+    repeats. A repeat is the same URL again, or the thumbnail and the full-size
+    copy of one Cars Commerce photo: the full size is kept, in the first one's
+    place.
 
     These URLs are NOT validated (existing behavior): unlike the HTML readers'
-    output they are not checked for host, VIN, duplicates or stray characters,
-    so one may be mistyped by the model or show a different car."""
+    output they are not checked for host, VIN or stray characters, so one may
+    be mistyped by the model or show a different car."""
     raw_images = vehicle.get("images")
-    out: List[str] = []
+    out: dict = {}              # photo -> its URL; dict keeps the list's order
     for u in raw_images if isinstance(raw_images, list) else []:
         try:
-            if isinstance(u, str) and u.startswith("http") and not _is_likely_non_vehicle_image(u):
-                out.append(u)
+            if not isinstance(u, str) or not u.startswith("http") or _is_likely_non_vehicle_image(u):
+                continue
         except ValueError:      # urlparse rejects e.g. "http://[x"
             continue
-    return out
+        cc = _CC_PHOTO_RE.match(u)
+        key = (cc.group("vin").upper(), cc.group("key").lower()) if cc else u
+        if key not in out or (cc and not cc.group("thumb")):
+            out[key] = u
+    return list(out.values())
 
 
 def _pick_gallery(
@@ -674,22 +696,22 @@ def _pick_gallery(
     """Choose the photo list for a page without the Dealer.com blob. Returns
     (photos, source name, the count the page declares, what each reader found).
 
-    The first reader that finds at least half of the expected count wins. The
-    expected count is what the page declares, else the length of the AI list.
-    If every reader falls short, the AI list is used only when it is longer
-    than the best of them.
+    A reader that finds at least half of the count its page declares wins at
+    once. Without a declared count nothing shows that a reader found the whole
+    gallery (it may be one stray photo on another platform's page), so the rest
+    still run and the one with the most photos is taken.
 
-    Once a reader has found a photo of this car, only AI photos with this car's
-    VIN in the URL are counted or returned: a missing photo is better than a
-    stock image, a banner or another car on the listing. No photos from any
-    reader: the whole AI list."""
+    That reader loses to the AI list only if it has under half of the expected
+    count (the declared one, else the AI list's length) and the AI list is
+    longer. Only AI photos with this car's VIN in the URL are counted or
+    returned then: a missing photo is better than a stock image, a banner or
+    another car on the listing. No photos from any reader: the whole AI list."""
     ai_photos = _ai_photo_list(vehicle)
     ai_vin = str(vehicle.get("vin") or "").strip().upper()
     if not _VIN_IN_URL_RE.fullmatch(ai_vin):
         ai_vin = ""             # "N/A", a stock number...
 
     tried: List[str] = []
-    usable_ai = ai_photos       # narrowed to this car's once a reader finds it
     best: Tuple[List[str], str, Optional[int]] = ([], "", None)
     for name, reader, ai_vin_ok in _HTML_PHOTO_READERS:
         vin = target_vin or (ai_vin if ai_vin_ok else "")
@@ -710,38 +732,50 @@ def _pick_gallery(
             continue
         # 0 is not a count of this car's gallery: no slide could be matched.
         declared = declared or None
-        expected = len(ai_photos) if declared is None else declared
-        if photos and len(photos) * 2 < expected:
-            # The AI list is now a candidate to replace this car's own photos.
-            usable_ai = [u for u in ai_photos if vin in u.upper()]
-            if len(usable_ai) < len(ai_photos):
-                print(
-                    f"[gallery] WARNING reader={name} found {len(photos)} photos; ignoring "
-                    f"{len(ai_photos) - len(usable_ai)} of the {len(ai_photos)} AI photos, whose URLs "
-                    f"do not have this car's VIN | url={_url_for_log(page_url)}",
-                    flush=True,
-                )
-            if declared is None:
-                expected = len(usable_ai)
-        if photos and len(photos) * 2 >= expected:
-            tried.append(f"{name}:{len(photos)}")
-            return photos, name, declared, tried
-        tried.append(f"{name}:{len(photos)}" + ("(under-half)" if photos else ""))
-        if photos or declared:
-            # Zero photos with no declared count is just another platform's
-            # page, so that case is not worth a warning.
-            basis = "in the AI list" if declared is None else "the page shows"
+        under_half = declared is not None and len(photos) * 2 < declared
+        tried.append(f"{name}:{len(photos)}" + ("(under-half)" if photos and under_half else ""))
+        if under_half:
+            # (Zero photos with no declared count is just another platform's
+            # page, so that case is not worth a warning.)
             print(
                 f"[gallery] WARNING reader={name} found {len(photos)} photos, under half of "
-                f"the {expected} {basis} (AI list has {len(usable_ai)}) | url={_url_for_log(page_url)}",
+                f"the {declared} the page shows (AI list has {len(ai_photos)}) "
+                f"| url={_url_for_log(page_url)}",
                 flush=True,
             )
         if len(photos) > len(best[0]):
             best = (photos, name, declared)
+            if declared is not None and not under_half:
+                return best + (tried,)
 
-    if best[0] and len(usable_ai) <= len(best[0]):
+    photos, name, declared = best
+    if not photos:
+        return ai_photos, "llm-extract", None, tried
+    if declared is None and len(photos) * 2 >= len(ai_photos):
         return best + (tried,)
-    return usable_ai, "llm-extract", None, tried
+
+    # Under half: the AI list is now a candidate to replace this car's photos.
+    vin = target_vin or ai_vin
+    own_ai = [u for u in ai_photos if vin in u.upper()]
+    if len(own_ai) < len(ai_photos):
+        print(
+            f"[gallery] WARNING reader={name} found {len(photos)} photos; ignoring "
+            f"{len(ai_photos) - len(own_ai)} of the {len(ai_photos)} AI photos, whose URLs "
+            f"do not have this car's VIN | url={_url_for_log(page_url)}",
+            flush=True,
+        )
+    if declared is None:
+        if len(photos) * 2 >= len(own_ai):
+            return best + (tried,)
+        print(
+            f"[gallery] WARNING reader={name} found {len(photos)} photos, under half of "
+            f"the {len(own_ai)} in the AI list (AI list has {len(own_ai)}) "
+            f"| url={_url_for_log(page_url)}",
+            flush=True,
+        )
+    if len(own_ai) <= len(photos):
+        return best + (tried,)
+    return own_ai, "llm-extract", None, tried
 
 
 _FC_SCHEMA = {
