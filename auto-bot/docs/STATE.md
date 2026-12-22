@@ -15,6 +15,15 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
+## Pulls are paid-only (SELL-1, 2026-12-21) — branch `fix/paywall-pulls`, not yet deployed
+
+`/fb/scrape_url` and `/fb/extract_html` used to check only that the JWT was valid, so any free
+`/auth/register` account (tier `no_tier`) could spend FireCrawl credits and OpenAI tokens. Both now call
+`_require_paid_pull` in `api/main.py`, which re-reads the LIVE tier from Supabase (not the token claim)
+and admits only tiers with a `usage_config.tier_allowance` (today `standard`, `pro`), before any paid
+call. Refusal = 403 `Pulling vehicles requires an active subscription.`; a failed tier lookup = 503
+(fails closed). No metering on pulls. Tests: `TestPullPaywall` in `api/test_scrape_endpoints.py`.
+
 ## `/fb/scrape_url` moved to Firecrawl v2 (2026-12-10) — branch `fix/firecrawl-v2`, not yet deployed
 
 Firecrawl v1 scrape stops 2026-12-10 15:00 UTC. `scrape_url` now calls

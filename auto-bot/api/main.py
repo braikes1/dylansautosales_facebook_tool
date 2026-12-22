@@ -133,7 +133,7 @@ def extract_json_object(raw: str, label: str = "") -> dict:
 
 @app.post("/fb/extract_html")
 def extract_html(body: HtmlPayload, authorization: Optional[str] = Header(default=None)):
-    _require_jwt(authorization)
+    _require_paid_pull(authorization)
     soup = BeautifulSoup(body.html, "html.parser")
     text = soup.get_text(separator="\n")[:20000]
 
@@ -855,7 +855,7 @@ def scrape_url(body: ScrapeUrlPayload, authorization: Optional[str] = Header(def
     Scrape a single vehicle detail page URL via FireCrawl and return the same
     result-dict shape as /fb/extract_html so the extension needs zero changes.
     """
-    _require_jwt(authorization)
+    _require_paid_pull(authorization)
     fc_api_key = os.environ["FIRECRAWL_API_KEY"]
 
     fc_payload = {
@@ -1316,6 +1316,32 @@ def _require_jwt(authorization: Optional[str]) -> dict:
         return pyjwt.decode(token, _JWT_SECRET, algorithms=["HS256"])
     except pyjwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid or expired token.")
+
+
+def _require_paid_pull(authorization: Optional[str]) -> dict:
+    """
+    Gate for the vehicle-pull endpoints (/fb/scrape_url, /fb/extract_html),
+    which spend FireCrawl credits and OpenAI tokens on every call.
+
+    Same rule as /fb/scrub_image: re-read the LIVE tier from Supabase (the
+    JWT's `tier` claim goes stale after a downgrade) and allow only a tier
+    with a configured allowance in usage_config. Runs before any paid call.
+    Fails CLOSED: if the user row can't be read, nobody gets through.
+    """
+    payload = _require_jwt(authorization)
+    email = payload.get("email")
+    try:
+        row = supabase.table("users").select("tier").eq("email", email).execute()
+    except Exception as e:
+        print(f"[auth] tier lookup failed, refusing pull: {e}", flush=True)
+        raise HTTPException(status_code=503,
+                            detail="Could not check your subscription. Try again in a moment.")
+    user = row.data[0] if row.data else {}
+    tier = user.get("tier") or "no_tier"
+    if usage_config.tier_allowance(tier) is None:
+        raise HTTPException(status_code=403,
+                            detail="Pulling vehicles requires an active subscription.")
+    return payload
 
 
 @app.post("/billing/create-checkout")

@@ -39,6 +39,25 @@ def client():
     return TestClient(app)
 
 
+def _users_db(tier="standard", error=None):
+    """Mock Supabase holding one user row with the given LIVE tier."""
+    sb = MagicMock()
+    execute = sb.table.return_value.select.return_value.eq.return_value.execute
+    if error is not None:
+        execute.side_effect = error
+    else:
+        execute.return_value.data = [] if tier is None else [{"tier": tier}]
+    return sb
+
+
+@pytest.fixture(autouse=True)
+def _paid_user_in_db():
+    """Both pull endpoints re-read the live tier. Default every test in this
+    file to a paying user; the paywall tests below override it."""
+    with patch("api.main.supabase", _users_db("standard")):
+        yield
+
+
 def _auth(email="user@test.com", tier="standard"):
     token = pyjwt.encode({"email": email, "tier": tier},
                          os.environ["JWT_SECRET"], algorithm="HS256")
@@ -1460,3 +1479,92 @@ class TestSharedContract:
         r = client.get("/health")
         assert r.status_code == 200
         assert r.json() == {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# Paywall (SELL-1): only a LIVE paid tier may pull. Every refusal must happen
+# before FireCrawl (api.main.requests) or OpenAI (api.main.client) is touched.
+# ---------------------------------------------------------------------------
+
+PULLS = [
+    ("/fb/scrape_url", {"url": VIN_URL}),
+    ("/fb/extract_html", {"url": HASH_URL, "html": "<html><body>x</body></html>",
+                          "images": [{"src": "https://cdn.example/a.jpg"}]}),
+]
+
+
+def _pull(client, path, body, *, db, token_tier="standard"):
+    """Call a pull endpoint with every paid third party mocked. Returns
+    (response, firecrawl_mock, openai_mock)."""
+    reqs, oai = MagicMock(), MagicMock()
+    reqs.post.return_value = _fc_response([_vehicle()])
+    oai.chat.completions.create.return_value = _chat(FIELDS_JSON)
+    with patch("api.main.supabase", db), patch("api.main.requests", reqs), \
+            patch("api.main.client", oai):
+        r = client.post(path, json=body, headers=_auth(tier=token_tier))
+    return r, reqs, oai
+
+
+def _no_outside_calls(reqs, oai):
+    reqs.post.assert_not_called()
+    reqs.get.assert_not_called()
+    oai.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.parametrize("path,body", PULLS)
+class TestPullPaywall:
+
+    def test_no_tier_is_refused_with_zero_outside_calls(self, client, path, body):
+        r, reqs, oai = _pull(client, path, body, db=_users_db("no_tier"),
+                             token_tier="no_tier")
+        assert r.status_code == 403
+        assert "subscription" in r.json()["detail"]
+        _no_outside_calls(reqs, oai)
+
+    def test_standard_is_allowed(self, client, path, body):
+        r, reqs, oai = _pull(client, path, body, db=_users_db("standard"))
+        assert r.status_code == 200
+        assert r.json()["VIN"] == VIN_IN_URL
+        if path == "/fb/scrape_url":
+            reqs.post.assert_called_once()
+        else:
+            assert oai.chat.completions.create.called
+
+    def test_downgraded_user_with_old_standard_token_is_refused(self, client, path, body):
+        # Token was minted while paid; the DB now says no_tier.
+        r, reqs, oai = _pull(client, path, body, db=_users_db("no_tier"),
+                             token_tier="standard")
+        assert r.status_code == 403
+        _no_outside_calls(reqs, oai)
+
+    def test_database_error_does_not_allow_access(self, client, path, body):
+        r, reqs, oai = _pull(client, path, body,
+                             db=_users_db(error=RuntimeError("supabase down")))
+        assert r.status_code == 503
+        _no_outside_calls(reqs, oai)
+
+    def test_supabase_not_configured_does_not_allow_access(self, client, path, body):
+        r, reqs, oai = _pull(client, path, body, db=None)
+        assert r.status_code == 503
+        _no_outside_calls(reqs, oai)
+
+    def test_user_row_missing_is_refused(self, client, path, body):
+        r, reqs, oai = _pull(client, path, body, db=_users_db(None))
+        assert r.status_code == 403
+        _no_outside_calls(reqs, oai)
+
+    @pytest.mark.parametrize("tier", [None, "", "free", "enterprise"])
+    def test_unknown_or_blank_tier_is_refused(self, client, path, body, tier):
+        db = MagicMock()
+        db.table.return_value.select.return_value.eq.return_value.execute \
+            .return_value.data = [{"tier": tier}]
+        r, reqs, oai = _pull(client, path, body, db=db)
+        assert r.status_code == 403
+        _no_outside_calls(reqs, oai)
+
+    def test_tier_is_read_live_for_the_tokens_email(self, client, path, body):
+        db = _users_db("standard")
+        _pull(client, path, body, db=db)
+        db.table.assert_called_with("users")
+        db.table.return_value.select.return_value.eq.assert_called_with(
+            "email", "user@test.com")
