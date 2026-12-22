@@ -1,5 +1,5 @@
 # api/main.py
-from fastapi import FastAPI, HTTPException, Header, Request
+from fastapi import FastAPI, HTTPException, Header, Path, Query, Request, Response
 from pydantic import BaseModel, field_validator
 from bs4 import BeautifulSoup
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,9 +23,9 @@ import stripe
 # `api.main` from the repo root (how the tests import it) and as a flat `main`
 # under `uvicorn main:app` from inside api/. Support both.
 try:  # pragma: no cover - import shim
-    from . import usage, usage_config
+    from . import source, usage, usage_config
 except ImportError:  # pragma: no cover - import shim
-    import usage, usage_config  # type: ignore
+    import source, usage, usage_config  # type: ignore
 
 app = FastAPI()
 
@@ -1860,3 +1860,60 @@ def submit_bug_report(body: BugReportBody, authorization: Optional[str] = Header
     return {"bug_report": inserted.data[0]}
 
 
+# =========================================================================
+# SOURCE (vehicle search over the Visor API; logic and rules in api/source.py)
+# =========================================================================
+
+# One value, not blank. No commas: Visor reads them as a list, and a blank make
+# would search every make.
+_SOURCE_NAME_RE = r"^[^,\x00-\x1f]*[^,\s][^,\x00-\x1f]*$"
+_SOURCE_ZIP_RE = r"^[0-9]{5}$"
+
+
+def _source_pics_flags() -> dict:
+    """
+    Call only after _require_paid_pull. That gate IS the Pics plan check, so
+    anyone past it has Pics. If a plan is ever sold with Source but without
+    Pics, split the gate and compute has_pics here.
+    """
+    return {"has_pics": True, "pics_enabled": source.pics_enabled()}
+
+
+@app.get("/source/search")
+def source_search(
+    response: Response,
+    make: str = Query(max_length=60, pattern=_SOURCE_NAME_RE),
+    zip: str = Query(pattern=_SOURCE_ZIP_RE),
+    model: Optional[str] = Query(default=None, max_length=60, pattern=_SOURCE_NAME_RE),
+    trim: Optional[str] = Query(default=None, max_length=60, pattern=_SOURCE_NAME_RE),
+    year: Optional[int] = Query(default=None, ge=1900, le=2100),
+    radius: int = Query(default=50, ge=1, le=500),
+    page: int = Query(default=1, ge=1, le=source.MAX_PAGE),
+    authorization: Optional[str] = Header(default=None),
+):
+    """
+    One page of cars for sale, nearest first. Paid plans only.
+    One paid Visor call. Never fetches rebates.
+    """
+    payload = _require_paid_pull(authorization)
+    result = source.search(payload["email"], make=make, zip_code=zip, radius=radius,
+                           page=page, model=model, trim=trim, year=year)
+    response.headers["Cache-Control"] = "no-store"
+    return {**_source_pics_flags(), **result}
+
+
+@app.get("/source/cars/{listing_id}")
+def source_car(
+    response: Response,
+    listing_id: str = Path(pattern=r"^[A-Za-z0-9_-]{1,64}$"),
+    zip: Optional[str] = Query(default=None, pattern=_SOURCE_ZIP_RE),
+    authorization: Optional[str] = Header(default=None),
+):
+    """
+    One car with fees, add-ons, rebates and finance offers. Paid plans only.
+    `zip` is the buyer's home ZIP; most rebates depend on it. One paid Visor call.
+    """
+    payload = _require_paid_pull(authorization)
+    car = source.car_detail(payload["email"], listing_id, zip_code=zip)
+    response.headers["Cache-Control"] = "no-store"
+    return {**_source_pics_flags(), "car": car}

@@ -15,6 +15,14 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
+## Source: vehicle search over Visor (2026-12-22) — branch `source-api`, not merged or deployed
+
+`GET /source/search` ($0.002 a call) and `GET /source/cars/{listing_id}` ($0.008 a call), paid plans only.
+Code in `api/source.py`; shapes, limits and client rules in `docs/ENDPOINT_CONTRACT.md` section 6.
+Needs `VISOR_API_KEY` on Render; optional `SOURCE_USER_DAILY_LIMIT` (50), `SOURCE_GLOBAL_DAILY_LIMIT` (500),
+`SOURCE_PICS_ENABLED` (off). Daily counts are in memory: they reset at 00:00 UTC and on every restart, so
+also set the monthly spend cap in the Visor dashboard. Not yet run against the real Visor API.
+
 ## Stripe webhook works on stripe 17 (SELL-6, 2026-12-21) — branch `fix/stripe-webhook`, not yet deployed
 
 Production installed stripe 17.1.0 (requirements were unpinned). Its event objects are not dicts, so

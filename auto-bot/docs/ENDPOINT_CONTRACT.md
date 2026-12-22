@@ -478,6 +478,153 @@ Before this, `/bugs` (added in 88e54c3) was not documented here.
 
 ---
 
+## 6. Source: vehicle search — `GET /source/search` and `GET /source/cars/{listing_id}`
+
+Search and one-car detail over the Visor API. Logic: `api/source.py`; tests: `api/test_source.py`.
+Both need `Authorization: Bearer <jwt>` and a live paid plan (`_require_paid_pull`, same 401/403/503
+as the pull endpoints). Nothing from Visor is stored. Responses are sent with `Cache-Control: no-store`.
+
+### `GET /source/search` (one Visor call, $0.002)
+
+| Query | Required | Rule |
+| - | - | - |
+| `make` | yes | one value, no commas, up to 60 characters |
+| `zip` | yes | 5 digits |
+| `model`, `trim` | no | same rule as `make`; leave out rather than sending blank. Hybrids can be separate models |
+| `year` | no | 1900 to 2100 |
+| `radius` | no | miles, 1 to 500, default 50 |
+| `page` | no | 1 to 5, default 1; 100 cars a page |
+
+Active listings, nearest first, new and used together (see `inventory_type`: `new`, `used`, `certified`).
+
+```json
+{
+  "has_pics": true, "pics_enabled": false,
+  "cars": [{
+    "listing_id": "d39712b4...", "vin": "4T1DAACK2TU371283",
+    "year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
+    "miles": 0, "inventory_type": "new", "asking_price": 34919,
+    "dealer_name": "...", "city": "Davie", "state": "FL", "distance_miles": 4.2,
+    "last_checked_at": "2026-12-22T01:10:36Z"
+  }],
+  "page": 1, "page_size": 100, "total": 120, "next_page": 2,
+  "unmatched": []
+}
+```
+
+- `next_page` is null on the last page and on page 5. Each page is a new paid call.
+- `unmatched`: names Visor does not know, such as `[{"param": "model", "value": "Camri"}]`. Visor never
+  matches a misspelled name, so show "check the spelling" rather than "no cars".
+- Drop repeats by `listing_id` when joining pages: inventory can shift between calls.
+
+### `GET /source/cars/{listing_id}` (one Visor call, $0.008)
+
+Optional `zip`: the buyer's home ZIP. Most makes' rebates follow it; without it, rebates are for a
+buyer near the dealer.
+
+```json
+{
+  "has_pics": true, "pics_enabled": false,
+  "car": {
+    "listing_id": "...", "requested_listing_id": null, "vin": "...",
+    "status": "active", "inventory_type": "new", "miles": 5, "stock_number": "264856",
+    "year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
+    "asking_price": 34000, "last_checked_at": "2026-12-22T01:10:36Z",
+    "dealer_listing_url": "https://...",
+    "dealer": {"name": "...", "city": "...", "state": "FL", "postal_code": "33331", "phone": "..."},
+    "fee_disclosure": "itemized", "price_breakdown_reconciles": true,
+    "dealer_fees": [{"label": "Doc fee", "amount": 899, "type": "seller_fee",
+                     "applies_to": "everyone", "in_asking_price": false}],
+    "add_ons": [], "dealer_listed_rebates": [],
+    "offers": {
+      "status": "ok", "checked_on": "2026-12-22",
+      "region": {"code": "SE", "basis": "buyer_postal_code", "match": "exact", "rule": "buyer_residence"},
+      "asking_price_includes_rebates": "yes",
+      "rebates": [{
+        "program_key": "...", "program_numbers": [], "name": "...", "source": "manufacturer",
+        "funder": "manufacturer", "benefit": "rebate",
+        "amounts": {"cash": 1000, "finance": 1000, "promo_apr": 0, "lease": 0},
+        "amount_basis": "fixed", "max_amount": 1000,
+        "eligibility": "everyone", "audiences": ["everyone"], "fits": "model",
+        "requirements": {"captive_lender_required": true, "lender": "...", "vehicle": [],
+          "from_dealer_stock": true, "proof": [], "timing": [], "household_members_eligible": null,
+          "qualifying_vehicle": null, "take_delivery_by": "2027-01-04"},
+        "stacking": {"rule": "only_where_listed", "combines_with": [], "excludes": []},
+        "expires_on": "2027-01-04", "terms_url": "https://..."
+      }],
+      "finance": [{"program_key": "...", "name": "...", "apr": 0.9, "term_months": 48,
+        "credit_tier": "very_well_qualified", "lender": "...", "audiences": ["everyone"],
+        "expires_on": "2027-01-04", "terms_url": "https://..."}],
+      "price_after_rebates": [{"payment": "cash", "rate": null, "price": 35194,
+        "price_status": "computed", "rebates_applied": ["..."], "rebates_total": 1000}]
+    }
+  }
+}
+```
+
+Rules for clients:
+- **Never subtract a rebate from `asking_price`.** The price may already include it. The only price
+  after rebates to show is `price_after_rebates[].price`. It is Visor's own figure, before tax and
+  registration, and it can be higher than `asking_price` because it includes dealer fees. When it is null,
+  show no price.
+- `asking_price_includes_rebates`: `yes`, `no` or `unknown`.
+- `price_after_rebates[].payment`: `cash`, `finance` (standard rate, maker's lender) or `promo_apr`.
+- `rebates[].eligibility` of `conditional` means only some buyers qualify. `benefit` can also be
+  `price_plan` or `perk`, which are not money off.
+- `in_asking_price`: true, false, or null for unknown.
+- `fee_disclosure`: `itemized`, `included` (in the price, amount not shown), `added` (on top of the price,
+  amount not shown), `no_dealer_fees`, `not_disclosed`, or null. **An empty `dealer_fees` does not mean no
+  fees**; only `no_dealer_fees` does.
+- `dealer_listed_rebates` are the dealer's own lines, including money off only some buyers get
+  (`applies_to`). They can repeat a program in `offers.rebates`; do not add the two together.
+- `price_breakdown_reconciles` false: the dealer's lines do not add up, and the asking price may already
+  include a discount only some buyers get.
+- `add_ons[].type` is `seller_add_on` or `dealer_markup`.
+- `offers.status`: `ok`, `rollover_pending` (new month's offers not out yet), `unavailable`, or
+  `not_covered` (used or sold car, a make Visor does not read, or a car listed in the last few hours).
+- `status` can be `missing` or `sold`. If `requested_listing_id` is not null, Visor answered with the
+  same car's newer listing.
+- Show `last_checked_at` with the price (Visor's terms require a freshness date).
+- Estimated dealer fees and lease payments, residuals and money factors are never returned.
+
+### Pics button flags (both endpoints)
+
+- `has_pics`: the plan includes Pics. **Always true today**: Source and Pics share one plan check, so a
+  user without Pics gets 403 here instead of `false`. It becomes useful if a plan with Source but not Pics exists.
+- `pics_enabled`: `SOURCE_PICS_ENABLED` is `1`, `true`, `yes` or `on`. Default off.
+
+### Limits
+
+Bad input (422) is checked before sign-in (401). Neither costs anything.
+
+Every request sent to Visor counts as 1, from either endpoint, even if it fails. Refused requests do not count.
+
+| Env var | Default | |
+| - | - | - |
+| `VISOR_API_KEY` | none | required; without it both endpoints return 503 |
+| `SOURCE_USER_DAILY_LIMIT` | 50 | per user; 0 switches Source off |
+| `SOURCE_GLOBAL_DAILY_LIMIT` | 500 | all users; 0 switches Source off |
+| `SOURCE_PICS_ENABLED` | off | see above |
+
+**What resets the counts:** 00:00 UTC every day, and every server restart (deploy, crash, Render sleep).
+They live in memory, and each server process counts on its own. For a hard limit on spend, set the
+monthly spend cap in the Visor dashboard.
+
+### Errors
+
+`detail` is `{"code", "message"}`, except the sign-in and plan errors above (plain text) and 422 (bad input).
+
+| Status | `code` | Meaning |
+| - | - | - |
+| 400 | `source_bad_request` | Visor refused the search |
+| 404 | `source_not_found` | car no longer listed |
+| 429 | `source_user_limit`, `source_global_limit` | daily limit; also `resets_at` and `Retry-After` |
+| 502 | `source_unavailable` | Visor failed, timed out, or refused our account |
+| 503 | `source_not_configured` | no usable `VISOR_API_KEY` |
+| 503 | `source_busy` | Visor's own rate limit; `Retry-After: 60` |
+
+---
+
 # GAPS
 
 ### 1. Login — endpoint exists, serves the mobile need as-is.
