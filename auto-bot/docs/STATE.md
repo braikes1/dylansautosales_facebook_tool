@@ -15,6 +15,18 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
+## Stripe webhook works on stripe 17 (SELL-6, 2026-12-21) — branch `fix/stripe-webhook`, not yet deployed
+
+Production installed stripe 17.1.0 (requirements were unpinned). Its event objects are not dicts, so
+`obj.get(...)` raised AttributeError and `/billing/webhook` 500'd on `checkout.session.completed`: paying
+customers never became `standard`. `billing_webhook` now converts the verified event to plain dicts
+once (`_to_plain`), and does the same to `Subscription.retrieve` results; `invoice.paid` reads the
+subscription id from `invoice.subscription` or (API 2025-03-31.basil+) `parent.subscription_details.subscription`
+(`_invoice_subscription_id`). An empty `STRIPE_WEBHOOK_SECRET` now refuses every webhook with 503
+(stripe 15.x accepts events HMAC'd with an empty key). `api/requirements.txt` is now fully pinned to the
+production versions; `fastapi==0.168.1` needs Python ≥3.11. Tests: `api/test_webhook_signed.py`
+(real signed events through the real `construct_event`). Past-due/refunded handling unchanged — follow-up.
+
 ## Pulls are paid-only (SELL-1, 2026-12-21) — branch `fix/paywall-pulls`, not yet deployed
 
 `/fb/scrape_url` and `/fb/extract_html` used to check only that the JWT was valid, so any free

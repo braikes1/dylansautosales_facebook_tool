@@ -1610,6 +1610,26 @@ def _mirror_period(email: str, sub, label: str) -> None:
         print(f"[billing] {label}: failed to mirror window for {email}: {e}", flush=True)
 
 
+def _to_plain(obj):
+    """StripeObject → plain nested dict; plain dicts pass through unchanged."""
+    to_dict = getattr(obj, "to_dict", None)
+    return to_dict() if callable(to_dict) and not isinstance(obj, dict) else obj
+
+
+def _invoice_subscription_id(invoice: dict) -> Optional[str]:
+    """
+    Older API versions put the id at invoice.subscription; 2025-03-31.basil and
+    later moved it to invoice.parent.subscription_details.subscription.
+    """
+    sub = invoice.get("subscription")
+    if not sub:
+        details = (invoice.get("parent") or {}).get("subscription_details") or {}
+        sub = details.get("subscription")
+    if isinstance(sub, dict):
+        sub = sub.get("id")
+    return sub or None
+
+
 @app.post("/billing/webhook")
 async def billing_webhook(request: Request,
                           stripe_signature: Optional[str] = Header(default=None)):
@@ -1625,12 +1645,22 @@ async def billing_webhook(request: Request,
     """
     body = await request.body()
 
+    # An empty secret makes the HMAC forgeable by anyone (older stripe-python
+    # accepts it). Refuse outright; non-2xx means Stripe retries once fixed.
+    if not _STRIPE_WEBHOOK_SECRET:
+        print("[billing] webhook refused: STRIPE_WEBHOOK_SECRET is not set", flush=True)
+        raise HTTPException(status_code=503, detail="Webhook not configured.")
+
     try:
         event = stripe.Webhook.construct_event(
             body, stripe_signature, _STRIPE_WEBHOOK_SECRET
         )
     except stripe.error.SignatureVerificationError:
         raise HTTPException(status_code=400, detail="Invalid Stripe signature.")
+
+    # stripe-python 15+ objects are not dicts (.get raises AttributeError). Convert
+    # once, recursively, so everything below works on plain dicts.
+    event = _to_plain(event)
 
     event_type = event["type"]
     obj = event["data"]["object"]
@@ -1657,7 +1687,7 @@ async def billing_webhook(request: Request,
                 sub_id = obj.get("subscription")
                 if sub_id:
                     try:
-                        sub = stripe.Subscription.retrieve(sub_id)
+                        sub = _to_plain(stripe.Subscription.retrieve(sub_id))
                         _mirror_period(email, sub, "checkout.session.completed")
                     except Exception as e:
                         print(f"[billing] could not retrieve subscription {sub_id}: {e}",
@@ -1686,11 +1716,11 @@ async def billing_webhook(request: Request,
         # it a user stays pinned to a stale period until the anchor-day
         # fallback rolls them forward.
         customer_id = obj.get("customer")
-        sub_id = obj.get("subscription")
+        sub_id = _invoice_subscription_id(obj)
         email = _email_for_customer(customer_id)
         if email and sub_id:
             try:
-                sub = stripe.Subscription.retrieve(sub_id)
+                sub = _to_plain(stripe.Subscription.retrieve(sub_id))
                 _mirror_period(email, sub, "invoice.paid")
             except Exception as e:
                 print(f"[billing] invoice.paid: could not retrieve {sub_id}: {e}",
