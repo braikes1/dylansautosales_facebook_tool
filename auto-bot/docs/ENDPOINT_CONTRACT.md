@@ -478,22 +478,31 @@ Before this, `/bugs` (added in 88e54c3) was not documented here.
 
 ---
 
-## 6. Source: vehicle search — `GET /source/search` and `GET /source/cars/{listing_id}`
+## 6. Source: vehicle search — `GET /source/search`, `/source/cars/{listing_id}`, `/source/options`, `/source/suggest`, `/source/cities`
 
-Search and one-car detail over the Visor API. Logic: `api/source.py`; tests: `api/test_source.py`.
-Both need `Authorization: Bearer <jwt>` and a live paid plan (`_require_paid_pull`, same 401/403/503
-as the pull endpoints). Nothing from Visor is stored. Responses are sent with `Cache-Control: no-store`.
+Search and one-car detail over the Visor API, and names for the search form. Logic: `api/source.py`,
+`api/source_options.py`, `api/places.py`; tests: `api/test_source.py`, `api/test_source_options.py`.
+All need `Authorization: Bearer <jwt>` and a live paid plan (`_require_paid_pull`, same 401/403/503
+as the pull endpoints). Nothing from Visor is stored, except make, model, trim and year names, kept in
+memory for 24 hours. Responses are sent with `Cache-Control: no-store`.
 
 ### `GET /source/search` (one Visor call, $0.002)
 
 | Query | Required | Rule |
 | - | - | - |
 | `make` | yes | one value, no commas, up to 60 characters |
-| `zip` | yes | 5 digits |
+| `zip` | this, or `city` and `state` | 5 digits |
+| `city`, `state` | these, or `zip` | city up to 60 characters; 2-letter state. Sending both ways is a 422 |
 | `model`, `trim` | no | same rule as `make`; leave out rather than sending blank. Hybrids can be separate models |
 | `year` | no | 1900 to 2100 |
 | `radius` | no | miles, 1 to 500, default 50 |
 | `page` | no | 1 to 5, default 1; 100 cars a page |
+
+A city is searched from its center point (US Census Gazetteer; seven cities whose official center is far from
+town, such as San Francisco, use their downtown ZIP's center). A city we don't have is a 422 with
+`detail.code` `source_city_not_found`; it costs nothing. New York City's boroughs and townships such as
+Edison, NJ are not in the Census places file: ask for a ZIP. After a city search there is no buyer ZIP,
+so `/source/cars/{listing_id}` returns rebates for a buyer near the dealer unless you ask for one.
 
 Active listings, nearest first, new and used together (see `inventory_type`: `new`, `used`, `certified`).
 
@@ -587,7 +596,64 @@ Rules for clients:
 - Show `last_checked_at` with the price (Visor's terms require a freshness date).
 - Estimated dealer fees and lease payments, residuals and money factors are never returned.
 
-### Pics button flags (both endpoints)
+### `GET /source/options` (names for the form; does not use up searches)
+
+| Query | Returns |
+| - | - |
+| none | `makes` |
+| `make` | `models` of that make |
+| `make`, `model` | `trims` of that model |
+| add `year` | the same list, for that model year only |
+
+```json
+{
+  "year": null, "make": "Toyota", "model": null,
+  "years": [2027, 2026, 2025],
+  "makes": null, "models": ["RAV4", "Camry"], "trims": null,
+  "truncated": false, "unmatched": []
+}
+```
+
+- Names are Visor's own spelling, most listed first. Only names with cars for sale now are listed. Send
+  them back to `/source/search` as they are.
+- `make` and `model` in the answer are corrected: `f150` comes back as `F-150`.
+- `years`: newest first, for the make and model asked for. Null when you send `year`; keep the list you have.
+- `truncated`: Visor returns at most 100 names. Let people type a name that is not listed. If you ask for
+  the models or trims of a name that was cut off, the list is empty, `truncated` is true and `unmatched` is empty.
+- `unmatched`: same shape as search, and `param` can be `year`. The list is then empty.
+- `model` without `make` is a 422.
+- Ask when a field is opened or changed, not while someone types.
+
+### `GET /source/suggest?q=` (typed text to make and model; never waits for Visor)
+
+`q`: up to 60 characters. Fewer than 2 letters or digits gives an empty list.
+
+```json
+{"suggestions": [{"make": "Toyota", "model": "Camry"}, {"make": "Toyota", "model": null}], "ready": true}
+```
+
+- Up to 10, best first. `model` null means the make alone. `toyota cam`, `camry` and `chevy silv` work. It
+  does not correct misspellings.
+- Years and `new`, `used`, `certified` are skipped (`used 2022 camry`). When the whole text has no match, it answers for the longest start that
+  does: `toyota camry se` gives the Camry, `toyota zzz` gives Toyota. So the text may say more than the answer.
+- It covers the models of the 20 most listed makes, plus any make whose full model list (no `year`) someone
+  opened in the last 24 hours. Other makes come back with `model` null, and so does a make Visor failed to
+  answer for 3 times that day.
+- `ready` false: names are still loading (about a minute after a restart, and once a day), or loading had to stop
+  (daily limit, or Visor is failing). Show what there is, and do not say "no match".
+- Each request checks the plan, so wait about 250 ms after the last key before asking.
+
+### `GET /source/cities?q=[&state=]` (typed text to city and state; never calls Visor)
+
+```json
+{"cities": [{"city": "Springfield", "state": "IL"}]}
+```
+
+- Up to 10, larger cities first (by land area; the file has no population), with towns of exactly that name
+  near the top. `springfield il`, `springfield, il` and `springfield illinois` work. Same 250 ms advice.
+- Send `city` and `state` back to `/source/search` as they are. It takes the 2-letter state only.
+
+### Pics button flags (search and car detail only)
 
 - `has_pics`: the plan includes Pics. **Always true today**: Source and Pics share one plan check, so a
   user without Pics gets 403 here instead of `false`. It becomes useful if a plan with Source but not Pics exists.
@@ -597,31 +663,49 @@ Rules for clients:
 
 Bad input (422) is checked before sign-in (401). Neither costs anything.
 
-Every request sent to Visor counts as 1, from either endpoint, even if it fails. Refused requests do not count.
+Every search or car request sent to Visor counts as 1, even if it fails. Refused requests do not count.
 
 | Env var | Default | |
 | - | - | - |
-| `VISOR_API_KEY` | none | required; without it both endpoints return 503 |
+| `VISOR_API_KEY` | none | required; without it search and car detail return 503. `/source/options` also needs the key to have the `usage.read` permission |
 | `SOURCE_USER_DAILY_LIMIT` | 50 | per user; 0 switches Source off |
 | `SOURCE_GLOBAL_DAILY_LIMIT` | 500 | all users; 0 switches Source off |
+| `SOURCE_OPTIONS_DAILY_LIMIT` | 50 | facet calls for all users ($0.15). Cannot go above 55 ($0.165); 20 or less stops `/source/suggest` from loading names; 0 switches the lists off |
 | `SOURCE_PICS_ENABLED` | off | see above |
 
 **What resets the counts:** 00:00 UTC every day, and every server restart (deploy, crash, Render sleep).
-They live in memory, and each server process counts on its own. For a hard limit on spend, set the
+They live in memory, and each server process counts on its own. This is about searches and car details; the
+facet limit is different (below). For a hard limit on spend, set the
 monthly spend cap in the Visor dashboard.
+
+**The facet limit** (calls at $0.003 each) resets at 00:00 UTC only. It counts every new list anyone asks for,
+and one person can use at most 20. A restart does not reset it: before the first paid call, and every 5 calls, the
+server reads today's facet count from Visor's `/v1/usage` (free) and takes the higher number. If that report
+can't be read, no facet call is made and `/source/options` returns 502.
+
+Loading the names for `/source/suggest` takes 21 calls ($0.063), once a day. A restart loads them again, but the
+loading always leaves 20 calls for people.
+
+Two servers running at once, as in a deploy, can go up to 11 calls over between them. That is still under $0.20.
+
+**What this limit cannot promise:** Visor says its usage report is "eventually consistent" and gives no delay. A
+restart before the report catches up cannot see the latest calls, so each such restart could add up to $0.165.
+The monthly spend cap in the Visor dashboard is the hard stop.
 
 ### Errors
 
-`detail` is `{"code", "message"}`, except the sign-in and plan errors above (plain text) and 422 (bad input).
+`detail` is `{"code", "message"}`, except the sign-in and plan errors above (plain text) and other 422s (bad input, FastAPI's own list).
 
 | Status | `code` | Meaning |
 | - | - | - |
 | 400 | `source_bad_request` | Visor refused the search |
 | 404 | `source_not_found` | car no longer listed |
 | 429 | `source_user_limit`, `source_global_limit` | daily limit; also `resets_at` and `Retry-After` |
+| 422 | `source_city_not_found` | not a city we know in that state |
+| 429 | `source_options_limit` | no more new make/model/trim lists today (all users, or 20 for this user); also `resets_at` and `Retry-After`. Let people type |
 | 502 | `source_unavailable` | Visor failed, timed out, or refused our account |
 | 503 | `source_not_configured` | no usable `VISOR_API_KEY` |
-| 503 | `source_busy` | Visor's own rate limit; `Retry-After: 60` |
+| 503 | `source_busy` | Visor's own rate limit (`Retry-After: 60`), or too many people loading lists at once (`Retry-After: 5`) |
 
 ---
 

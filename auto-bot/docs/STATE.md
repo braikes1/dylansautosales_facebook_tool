@@ -15,7 +15,16 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
-## Source: vehicle search over Visor (2026-12-22) — branch `source-api`, not merged or deployed
+## Source: form lists, autofill and city search (2026-12-22) — branch `source-options`, not merged or deployed
+
+`GET /source/options`, `/source/suggest`, `/source/cities`, and `/source/search` by `city` and `state`. Paid
+plans only. Code in `api/source_options.py` and `api/places.py`; shapes and rules in `docs/ENDPOINT_CONTRACT.md`
+section 6. **`VISOR_API_KEY` needs the `usage.read` permission**, or the lists stay off (502). Optional
+`SOURCE_OPTIONS_DAILY_LIMIT` (50, at most 55). Make, model, trim and year names are kept in memory for 24 hours.
+City points: `api/data/us_places.tsv`, rebuilt by `api/data/build_us_places.py`. Not yet run against the real
+Visor API.
+
+## Source: vehicle search over Visor (2026-12-22) — on `main`
 
 `GET /source/search` ($0.002 a call) and `GET /source/cars/{listing_id}` ($0.008 a call), paid plans only.
 Code in `api/source.py`; shapes, limits and client rules in `docs/ENDPOINT_CONTRACT.md` section 6.

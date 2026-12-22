@@ -1,5 +1,6 @@
 # api/main.py
 from fastapi import FastAPI, HTTPException, Header, Path, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, field_validator
 from bs4 import BeautifulSoup
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,9 +24,9 @@ import stripe
 # `api.main` from the repo root (how the tests import it) and as a flat `main`
 # under `uvicorn main:app` from inside api/. Support both.
 try:  # pragma: no cover - import shim
-    from . import source, usage, usage_config
+    from . import places, source, source_options, usage, usage_config
 except ImportError:  # pragma: no cover - import shim
-    import source, usage, usage_config  # type: ignore
+    import places, source, source_options, usage, usage_config  # type: ignore
 
 app = FastAPI()
 
@@ -1864,10 +1865,9 @@ def submit_bug_report(body: BugReportBody, authorization: Optional[str] = Header
 # SOURCE (vehicle search over the Visor API; logic and rules in api/source.py)
 # =========================================================================
 
-# One value, not blank. No commas: Visor reads them as a list, and a blank make
-# would search every make.
-_SOURCE_NAME_RE = r"^[^,\x00-\x1f]*[^,\s][^,\x00-\x1f]*$"
+_SOURCE_NAME_RE = source.NAME_PATTERN
 _SOURCE_ZIP_RE = r"^[0-9]{5}$"
+_SOURCE_STATE_RE = r"^[A-Za-z]{2}$"
 
 
 def _source_pics_flags() -> dict:
@@ -1879,11 +1879,40 @@ def _source_pics_flags() -> dict:
     return {"has_pics": True, "pics_enabled": source.pics_enabled()}
 
 
+def _source_near(zip: Optional[str], city: Optional[str], state: Optional[str]) -> dict:
+    """Visor's search origin, from a ZIP or a city. Visor has no city parameter."""
+    if zip:
+        return {"postal_code": zip}
+    place = places.find(city, state)
+    if place is None:
+        raise HTTPException(status_code=422, detail={
+            "code": "source_city_not_found",
+            "message": "We don't know that city. Check the spelling or use a ZIP code."})
+    return {"latitude": place.latitude, "longitude": place.longitude}
+
+
+def _source_check_location(zip: Optional[str], city: Optional[str], state: Optional[str]) -> None:
+    """A ZIP, or a city and state. Same 422 shape as FastAPI's own checks."""
+    def refuse(field: str, kind: str, message: str):
+        raise RequestValidationError([
+            {"type": kind, "loc": ("query", field), "msg": message, "input": None}])
+    if zip and (city or state):
+        refuse("zip", "value_error", "Send zip, or city and state, not both")
+    if not zip and not city and not state:
+        refuse("zip", "missing", "Field required")
+    if city and not state:
+        refuse("state", "missing", "Field required")
+    if state and not city:
+        refuse("city", "missing", "Field required")
+
+
 @app.get("/source/search")
 def source_search(
     response: Response,
     make: str = Query(max_length=60, pattern=_SOURCE_NAME_RE),
-    zip: str = Query(pattern=_SOURCE_ZIP_RE),
+    zip: Optional[str] = Query(default=None, pattern=_SOURCE_ZIP_RE),
+    city: Optional[str] = Query(default=None, min_length=1, max_length=60),
+    state: Optional[str] = Query(default=None, pattern=_SOURCE_STATE_RE),
     model: Optional[str] = Query(default=None, max_length=60, pattern=_SOURCE_NAME_RE),
     trim: Optional[str] = Query(default=None, max_length=60, pattern=_SOURCE_NAME_RE),
     year: Optional[int] = Query(default=None, ge=1900, le=2100),
@@ -1892,12 +1921,13 @@ def source_search(
     authorization: Optional[str] = Header(default=None),
 ):
     """
-    One page of cars for sale, nearest first. Paid plans only.
-    One paid Visor call. Never fetches rebates.
+    One page of cars for sale, nearest first, around a ZIP or a city and state.
+    Paid plans only. One paid Visor call. Never fetches rebates.
     """
+    _source_check_location(zip, city, state)
     payload = _require_paid_pull(authorization)
-    result = source.search(payload["email"], make=make, zip_code=zip, radius=radius,
-                           page=page, model=model, trim=trim, year=year)
+    result = source.search(payload["email"], make=make, near=_source_near(zip, city, state),
+                           radius=radius, page=page, model=model, trim=trim, year=year)
     response.headers["Cache-Control"] = "no-store"
     return {**_source_pics_flags(), **result}
 
@@ -1917,3 +1947,50 @@ def source_car(
     car = source.car_detail(payload["email"], listing_id, zip_code=zip)
     response.headers["Cache-Control"] = "no-store"
     return {**_source_pics_flags(), "car": car}
+
+
+@app.get("/source/options")
+def source_form_options(
+    response: Response,
+    year: Optional[int] = Query(default=None, ge=1900, le=2100),
+    make: Optional[str] = Query(default=None, max_length=60, pattern=_SOURCE_NAME_RE),
+    model: Optional[str] = Query(default=None, max_length=60, pattern=_SOURCE_NAME_RE),
+    authorization: Optional[str] = Header(default=None),
+):
+    """
+    Names for the search form: makes, the models of a make, or the trims of a
+    model. Paid plans only. Does not use up the user's searches.
+    """
+    if model and not make:
+        raise RequestValidationError([
+            {"type": "missing", "loc": ("query", "make"), "msg": "Field required", "input": None}])
+    payload = _require_paid_pull(authorization)
+    result = source_options.options(payload["email"], year=year, make=make, model=model)
+    source_options.prepare_suggestions()
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.get("/source/suggest")
+def source_suggest(
+    response: Response,
+    q: str = Query(max_length=60),
+    authorization: Optional[str] = Header(default=None),
+):
+    """Typed text to make and model. Paid plans only. Never waits for Visor."""
+    _require_paid_pull(authorization)
+    response.headers["Cache-Control"] = "no-store"
+    return source_options.suggest(q)
+
+
+@app.get("/source/cities")
+def source_cities(
+    response: Response,
+    q: str = Query(max_length=60),
+    state: Optional[str] = Query(default=None, pattern=_SOURCE_STATE_RE),
+    authorization: Optional[str] = Header(default=None),
+):
+    """Typed text to city and state. Paid plans only. Never calls Visor."""
+    _require_paid_pull(authorization)
+    response.headers["Cache-Control"] = "no-store"
+    return {"cities": places.suggest(q, state)}

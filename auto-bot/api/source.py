@@ -5,7 +5,9 @@
 # the Visor calls, the daily limits and the response shapes.
 #
 # Rules this file must keep:
-#   - Nothing from Visor is written to a database, file, cache or log.
+#   - Nothing from Visor is written to a database, file, cache or log. The one
+#     exception is make, model, trim and year NAMES, kept in memory for 24 hours
+#     by source_options.py.
 #   - One request here makes at most ONE paid Visor call, and never retries
 #     (a retry can be billed twice).
 #   - VISOR_API_KEY is never logged or returned. Only exception type names are
@@ -26,6 +28,11 @@ import requests
 from fastapi import HTTPException
 
 UTC = timezone.utc
+
+# One value, not blank. No commas: Visor reads them as a list, and a blank make
+# would search every make.
+NAME_PATTERN = r"^[^,\x00-\x1f]*[^,\s][^,\x00-\x1f]*$"
+NAME_MAX_LENGTH = 60
 
 VISOR_BASE = "https://api.visor.vin/v1"
 VISOR_TIMEOUT_SECONDS = 20
@@ -63,6 +70,14 @@ def pics_enabled() -> bool:
 
 
 # ── daily limits ─────────────────────────────────────────────────────────────
+
+def daily_limit_error(now: datetime, code: str, message: str) -> HTTPException:
+    """429 with the time the counts go back to zero: the next 00:00 UTC."""
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    wait = max(1, int((midnight - now).total_seconds()))
+    return _error(429, code, message, headers={"Retry-After": str(wait)},
+                  resets_at=midnight.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
 
 def _env_limit(name: str, default: int) -> int:
     raw = os.environ.get(name, "").strip()
@@ -104,20 +119,13 @@ class DailyLimiter:
                 self._by_user = {}
             used = self._by_user.get(user, 0)
             if used >= user_limit:
-                raise self._refusal(now, "source_user_limit",
-                                    "You've used all your vehicle searches for today.")
+                raise daily_limit_error(now, "source_user_limit",
+                                        "You've used all your vehicle searches for today.")
             if self._total >= global_limit:
-                raise self._refusal(now, "source_global_limit",
-                                    "Vehicle search has reached its limit for today.")
+                raise daily_limit_error(now, "source_global_limit",
+                                        "Vehicle search has reached its limit for today.")
             self._by_user[user] = used + 1
             self._total += 1
-
-    @staticmethod
-    def _refusal(now: datetime, code: str, message: str) -> HTTPException:
-        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-        wait = max(1, int((midnight - now).total_seconds()))
-        return _error(429, code, message, headers={"Retry-After": str(wait)},
-                      resets_at=midnight.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
     def reset(self) -> None:
         """For tests."""
@@ -138,14 +146,18 @@ def _api_key() -> str:
     return key
 
 
-def _visor_get(path: str, params: Dict[str, Any], user: str) -> Dict[str, Any]:
+def _visor_get(path: str, params: Dict[str, Any], count: Callable[[], None],
+               not_billed: Callable[[], None] = lambda: None,
+               timeout: float = VISOR_TIMEOUT_SECONDS) -> Dict[str, Any]:
     """
-    One GET, counted against the limits before it is sent. Calls that fail stay
+    One GET. `count` counts it against a daily limit before it is sent, or
+    raises when the limit is used up. Calls that fail stay
     counted: a timed-out call may have been billed, and failures still use up
-    Visor's account-wide rate limit.
+    Visor's account-wide rate limit. `not_billed` is told when Visor answered
+    with an error, which it never bills.
     """
     key = _api_key()
-    limiter.take(user)
+    count()
 
     failure = ""
     try:
@@ -155,7 +167,7 @@ def _visor_get(path: str, params: Dict[str, Any], user: str) -> Dict[str, Any]:
             headers={"Authorization": f"Bearer {key}",
                      "Accept": "application/json",
                      "User-Agent": "das-source/1.0"},
-            timeout=VISOR_TIMEOUT_SECONDS,
+            timeout=timeout,
             allow_redirects=False,  # a redirect would carry the key elsewhere
         )
         status = resp.status_code
@@ -174,6 +186,7 @@ def _visor_get(path: str, params: Dict[str, Any], user: str) -> Dict[str, Any]:
         print("[source] Visor answered 200 with an unexpected body", flush=True)
         raise _unavailable()
 
+    not_billed()
     print(f"[source] Visor answered HTTP {status}", flush=True)
     if status == 400:
         raise _error(400, "source_bad_request",
@@ -219,13 +232,16 @@ def _web_url(value: Any) -> Optional[str]:
 
 # ── search ───────────────────────────────────────────────────────────────────
 
-def search(user: str, *, make: str, zip_code: str, radius: int, page: int,
+def search(user: str, *, make: str, near: Dict[str, Any], radius: int, page: int,
            model: Optional[str] = None, trim: Optional[str] = None,
            year: Optional[int] = None) -> Dict[str, Any]:
-    """One page of active listings. $0.002: no `include`, so no rebates here."""
+    """
+    One page of active listings. $0.002: no `include`, so no rebates here.
+    `near` is Visor's search origin: postal_code, or latitude and longitude.
+    """
     params: Dict[str, Any] = {
         "make": make.strip(),
-        "postal_code": zip_code,
+        **near,
         "radius": radius,
         "sort": "distance",
         "limit": PAGE_SIZE,
@@ -239,7 +255,7 @@ def search(user: str, *, make: str, zip_code: str, radius: int, page: int,
     if year is not None:
         params["year"] = year
 
-    body = _visor_get("/listings", params, user)
+    body = _visor_get("/listings", params, lambda: limiter.take(user))
     if not isinstance(body.get("data"), list):
         print("[source] Visor search answer has no data list", flush=True)
         raise _unavailable()
@@ -277,7 +293,7 @@ def car_detail(user: str, listing_id: str, zip_code: Optional[str] = None) -> Di
     if zip_code:
         params["buyer_postal_code"] = zip_code
 
-    data = _visor_get(f"/listings/{listing_id}", params, user).get("data")
+    data = _visor_get(f"/listings/{listing_id}", params, lambda: limiter.take(user)).get("data")
     if not isinstance(data, dict):
         print("[source] Visor detail answer has no data object", flush=True)
         raise _unavailable()
