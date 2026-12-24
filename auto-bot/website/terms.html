@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Terms of Service — MarketFill and iPull by Dylan's Auto Sales</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --red:      #A41414;
+      --red-dark: #7e0f0f;
+      --ink:      #0f0f10;
+      --ink-2:    #1c1c1e;
+      --ink-3:    #3a3a3c;
+      --gray-1:   #636366;
+      --gray-2:   #8e8e93;
+      --gray-3:   #c7c7cc;
+      --gray-4:   #e5e5ea;
+      --gray-5:   #f2f2f7;
+      --gray-6:   #f9f9fb;
+      --white:    #ffffff;
+
+      --nav-h:    64px;
+      --r-sm:     10px;
+      --r-md:     16px;
+
+      --shadow-sm: 0 2px 8px rgba(0,0,0,.07), 0 1px 3px rgba(0,0,0,.05);
+      --ease-out:  cubic-bezier(.16,1,.3,1);
+      --t-fast:    150ms;
+      --t-mid:     220ms;
+      --t-slow:    400ms;
+    }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+                   Helvetica, Arial, sans-serif;
+      background: var(--gray-6);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+      min-height: 100vh;
+    }
+
+    /* ── Nav ── */
+    .nav {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 100;
+      height: var(--nav-h);
+      display: flex; align-items: center;
+      transition: background var(--t-mid) ease, box-shadow var(--t-mid) ease,
+                  backdrop-filter var(--t-mid) ease;
+    }
+    .nav.scrolled {
+      background: rgba(255,255,255,.82);
+      backdrop-filter: saturate(180%) blur(20px);
+      -webkit-backdrop-filter: saturate(180%) blur(20px);
+      box-shadow: 0 1px 0 rgba(0,0,0,.08);
+    }
+    .nav-inner {
+      max-width: 1100px; margin: 0 auto; padding: 0 24px;
+      width: 100%;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .nav-brand {
+      display: flex; align-items: center; gap: 10px;
+      text-decoration: none; color: inherit;
+    }
+    .nav-logo-slot {
+      width: 32px; height: 32px;
+      background: var(--red); border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+      color: white; font-weight: 800; font-size: 14px;
+    }
+    .nav-wordmark { font-size: 18px; font-weight: 700; letter-spacing: -.3px; }
+
+    .nav-right { display: flex; align-items: center; gap: 12px; }
+    .nav-link {
+      font-size: 14px; font-weight: 500; color: var(--gray-1);
+      text-decoration: none;
+      transition: color var(--t-fast) ease;
+    }
+    .nav-link:hover { color: var(--ink); }
+    .btn-nav {
+      height: 36px; padding: 0 16px;
+      background: var(--red); color: white;
+      border: none; border-radius: var(--r-sm);
+      font-size: 14px; font-weight: 600;
+      text-decoration: none;
+      display: inline-flex; align-items: center;
+      transition: background var(--t-fast) ease;
+    }
+    .btn-nav:hover { background: var(--red-dark); }
+
+    /* ── Page ── */
+    .page {
+      padding-top: calc(var(--nav-h) + 56px);
+      padding-bottom: 96px;
+    }
+    .content {
+      max-width: 720px; margin: 0 auto; padding: 0 24px;
+    }
+
+    /* ── Header ── */
+    .doc-header { margin-bottom: 48px; }
+    .doc-eyebrow {
+      font-size: 12px; font-weight: 700; letter-spacing: .08em;
+      text-transform: uppercase; color: var(--red);
+      margin-bottom: 12px;
+    }
+    .doc-title {
+      font-size: 36px; font-weight: 700; letter-spacing: -.03em;
+      line-height: 1.1; color: var(--ink);
+      margin-bottom: 16px;
+    }
+    .doc-meta {
+      font-size: 14px; color: var(--gray-2);
+    }
+    .doc-divider {
+      height: 1px; background: var(--gray-4); margin: 32px 0;
+    }
+
+    /* ── Body ── */
+    .doc-body h2 {
+      font-size: 18px; font-weight: 700; letter-spacing: -.02em;
+      color: var(--ink); margin: 40px 0 12px;
+    }
+    .doc-body h2:first-child { margin-top: 0; }
+
+    .doc-body p {
+      font-size: 15px; line-height: 1.75; color: var(--ink-3);
+      margin-bottom: 12px;
+    }
+    .doc-body p:last-child { margin-bottom: 0; }
+
+    .doc-body ul {
+      margin: 8px 0 12px 20px;
+    }
+    .doc-body ul li {
+      font-size: 15px; line-height: 1.75; color: var(--ink-3);
+      margin-bottom: 4px;
+    }
+
+    .doc-body a {
+      color: var(--red); text-decoration: none; font-weight: 500;
+    }
+    .doc-body a:hover { text-decoration: underline; }
+
+    .doc-body strong { color: var(--ink); font-weight: 600; }
+
+    /* ── Contact card ── */
+    .contact-card {
+      background: var(--white);
+      border: 1px solid var(--gray-4);
+      border-radius: var(--r-md);
+      box-shadow: var(--shadow-sm);
+      padding: 20px 24px;
+      margin-top: 16px;
+      display: flex; align-items: center; gap: 16px;
+    }
+    .contact-icon {
+      width: 40px; height: 40px; border-radius: 10px;
+      background: #fff5f5;
+      display: flex; align-items: center; justify-content: center;
+      color: var(--red); flex-shrink: 0;
+    }
+    .contact-icon svg { width: 20px; height: 20px; }
+    .contact-label { font-size: 12px; color: var(--gray-2); font-weight: 500; margin-bottom: 2px; }
+    .contact-value { font-size: 15px; font-weight: 600; color: var(--ink); }
+    .contact-value a { color: var(--red); text-decoration: none; }
+    .contact-value a:hover { text-decoration: underline; }
+
+    /* ── Footer ── */
+    .footer {
+      background: var(--ink-2); color: rgba(255,255,255,.5);
+      padding: 40px 0 32px;
+      margin-top: 48px;
+    }
+    .footer-inner {
+      max-width: 1100px; margin: 0 auto; padding: 0 24px;
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; gap: 12px;
+    }
+    .footer-brand { font-size: 14px; font-weight: 600; color: white; }
+    .footer-links { display: flex; gap: 20px; }
+    .footer-links a {
+      font-size: 13px; color: rgba(255,255,255,.45);
+      text-decoration: none;
+      transition: color .15s ease;
+    }
+    .footer-links a:hover { color: white; }
+    .footer-copy { font-size: 13px; }
+
+    /* ── Animations ── */
+    .fade-in {
+      animation: fadeUp 600ms cubic-bezier(.16,1,.3,1) both;
+    }
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(20px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration:.01ms!important; transition-duration:.01ms!important; }
+    }
+
+    @media (max-width: 600px) {
+      .doc-title { font-size: 26px; }
+      .footer-inner { flex-direction: column; align-items: flex-start; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ── NAV ── -->
+  <nav class="nav" id="nav">
+    <div class="nav-inner">
+      <a class="nav-brand" href="index.html">
+        <img src="DAS_1.0.png" alt="Dylan's Auto Sales" style="height:120px;width:auto;border-radius:8px;vertical-align:middle;">
+        <span class="nav-wordmark">Market<span style="color:var(--red)">Fill</span></span>
+      </a>
+      <div class="nav-right">
+        <a class="nav-link" href="index.html">Home</a>
+        <a class="btn-nav" href="login.html">Log in</a>
+      </div>
+    </div>
+  </nav>
+
+  <!-- ── PAGE ── -->
+  <main class="page">
+    <div class="content">
+
+      <div class="doc-header fade-in">
+        <div class="doc-eyebrow">Legal</div>
+        <h1 class="doc-title">Terms of Service</h1>
+        <div class="doc-meta">Effective date: December 2026 &nbsp;·&nbsp; MarketFill and iPull by Dylan's Auto Sales</div>
+        <div class="doc-divider"></div>
+      </div>
+
+      <div class="doc-body fade-in" style="animation-delay:80ms">
+
+        <p>
+          These terms cover <strong>MarketFill</strong> (a Chrome extension), <strong>iPull</strong> (a mobile app) and this website, provided by <strong>Dylan's Auto Sales</strong>. By creating an account or using them, you agree to these terms. Our <a href="privacy.html">Privacy Policy</a> explains how information is handled.
+        </p>
+
+        <h2>Your Account</h2>
+        <p>
+          MarketFill and iPull use the same account. Give a working email address, keep your password private, and tell us if you think someone else is using your account. You are responsible for what is done with your account.
+        </p>
+
+        <h2>Subscriptions and Billing</h2>
+        <ul>
+          <li>Paid features need an active subscription.</li>
+          <li>Subscriptions are billed through Stripe at the price and interval shown at checkout, and renew until canceled.</li>
+          <li>You can manage or cancel your subscription from your account page on this website or from the Account screen in iPull.</li>
+          <li>Any photo cleanup credits you buy can be used only with an active subscription. They do not expire while your account exists, and are lost if you delete your account.</li>
+          <li>Some features have usage limits, such as daily vehicle searches.</li>
+        </ul>
+
+        <h2>Using the Service</h2>
+        <ul>
+          <li>Use MarketFill and iPull only in lawful ways.</li>
+          <li>Only copy, edit, post or share photos and listing content that you have the right to use. This includes removing watermarks or dealer branding from a photo.</li>
+          <li>Follow the rules of the websites and apps you use with them, including dealer websites, Facebook and WhatsApp.</li>
+          <li>Do not try to get around sign-in, plan or usage limits, or disrupt the service.</li>
+        </ul>
+
+        <h2>Your Customers' Information</h2>
+        <p>
+          You are responsible for the customer information you enter and send, including driver licenses, insurance cards and loan documents. Get the person's permission before you share it, send it only to people who should have it, and follow the laws that apply to handling it and to contacting people.
+        </p>
+
+        <h2>Check Information Before You Rely on It</h2>
+        <ul>
+          <li>Vehicle details and photos come from other websites and services and from automated reading. They can be wrong, incomplete or out of date. Review every listing before you post it.</li>
+          <li>Payment, lease and finance figures are estimates based on what you enter and on default settings such as tax rate and fees. They are not an offer or a contract.</li>
+          <li>Prices, rebates and finance offers shown in vehicle search can change. Confirm them with the dealer or lender.</li>
+        </ul>
+
+        <h2>Other Companies' Services</h2>
+        <p>
+          Dealer websites, Facebook, WhatsApp, Stripe and other services used with MarketFill and iPull are run by others under their own terms. We do not control them, and a change on their side can stop a feature from working.
+        </p>
+
+        <h2>Availability and Changes to the Service</h2>
+        <p>
+          We may change features. We do not promise that the service will always be available or free of errors.
+        </p>
+
+        <h2>Ending Your Use</h2>
+        <p>
+          You can stop using the service at any time. To close your account, use Delete account in iPull or email us. Deleting your account cancels your subscription immediately. Uninstalling the extension or the app does not cancel a subscription.
+        </p>
+
+        <h2>Changes to These Terms</h2>
+        <p>
+          If we make material changes to these terms, we will update the effective date above. Continued use of MarketFill or iPull after changes are posted constitutes acceptance of the updated terms.
+        </p>
+
+        <h2>Contact Us</h2>
+        <p>Questions about these terms? Reach us at:</p>
+
+        <div class="contact-card">
+          <div class="contact-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/>
+              <polyline points="22,6 12,13 2,6"/>
+            </svg>
+          </div>
+          <div>
+            <div class="contact-label">Email</div>
+            <div class="contact-value"><a href="mailto:support@dylansautosales.com">support@dylansautosales.com</a></div>
+          </div>
+        </div>
+
+      </div><!-- /doc-body -->
+    </div><!-- /content -->
+  </main>
+
+  <!-- ── FOOTER ── -->
+  <footer class="footer">
+    <div class="footer-inner">
+      <span class="footer-brand"><img src="DAS_1.0.png" alt="Dylan's Auto Sales" style="height:40px;width:auto;vertical-align:middle;margin-right:8px;">Market<span style="color:#A41414">Fill</span> by Dylan's Auto Sales</span>
+      <div class="footer-links">
+        <a href="privacy.html">Privacy policy</a>
+        <a href="terms.html">Terms of service</a>
+      </div>
+      <span class="footer-copy">&copy; 2026 Dylan's Auto Sales. All rights reserved.</span>
+    </div>
+  </footer>
+
+  <script>
+    const nav = document.getElementById('nav');
+    window.addEventListener('scroll', () => {
+      nav.classList.toggle('scrolled', window.scrollY > 20);
+    }, { passive: true });
+  </script>
+
+</body>
+</html>

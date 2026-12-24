@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Privacy Policy — MarketFill by Dylan's Auto Sales</title>
+  <title>Privacy Policy — MarketFill and iPull by Dylan's Auto Sales</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -233,61 +233,105 @@
       <div class="doc-header fade-in">
         <div class="doc-eyebrow">Legal</div>
         <h1 class="doc-title">Privacy Policy</h1>
-        <div class="doc-meta">Effective date: June 2026 &nbsp;·&nbsp; MarketFill by Dylan's Auto Sales</div>
+        <div class="doc-meta">Effective date: December 2026 &nbsp;·&nbsp; MarketFill and iPull by Dylan's Auto Sales</div>
         <div class="doc-divider"></div>
       </div>
 
       <div class="doc-body fade-in" style="animation-delay:80ms">
 
         <p>
-          MarketFill is a Chrome extension made by <strong>Dylan's Auto Sales</strong>. It reads vehicle details from your dealer inventory pages and pre-fills Facebook Marketplace vehicle listing forms so you can list vehicles faster. This policy explains what information we collect, how we use it, and how we protect it.
+          <strong>Dylan's Auto Sales</strong> makes <strong>MarketFill</strong>, a Chrome extension that reads vehicle details from dealer web pages and pre-fills Facebook Marketplace vehicle listing forms, and <strong>iPull</strong>, a mobile app for auto brokers. Both use the same account. This policy covers both, and this website.
         </p>
 
-        <h2>Information We Collect</h2>
+        <h2>Information We Keep on Our Servers</h2>
         <ul>
-          <li><strong>Account email address</strong> — used to identify your account and send transactional messages.</li>
-          <li><strong>Password</strong> — stored as a secure bcrypt hash. We never store or transmit your plaintext password.</li>
-          <li><strong>Subscription status</strong> — your current plan tier (free or standard), managed via Stripe.</li>
+          <li><strong>Account email address</strong> — used to identify your account.</li>
+          <li><strong>Password</strong> — sent to our server when you sign up, sign in or delete your account. We store only a bcrypt hash of it, not the password itself.</li>
+          <li><strong>Plan and billing records</strong> — your plan, Stripe customer and subscription IDs, billing period dates, the date your account was created, photo cleanup usage, credit balance and credit purchases.</li>
+          <li><strong>Bug reports from iPull</strong> — your note, the app screen, the website address and problem type if you give them, the app version, and your phone's system and system version. Reports are linked to your account.</li>
+          <li><strong>Server logs</strong> — records of requests to our server, which can include your email address, IP address, web addresses of the vehicle pages and photos you process, vehicle details read from those pages, and search terms or ZIP codes. When reading a page fails, the logs can include the page's content.</li>
         </ul>
         <p>
-          We do <strong>not</strong> store the contents of dealer inventory pages you visit, vehicle listing data, or the text or photos you submit to Facebook Marketplace. That data is processed locally in your browser and sent directly from your browser to Facebook.
+          We do not save the dealer pages, vehicle details, photos or vehicle search results described below in our account database. Parts of them can appear in server logs.
+        </p>
+
+        <h2>Vehicle Pages and Photos</h2>
+        <ul>
+          <li><strong>Pulling a vehicle</strong> (both products) — the address of the vehicle page is sent to our server, which sends it to <strong>Firecrawl</strong> to read the page.</li>
+          <li><strong>If that fails in MarketFill</strong> — the extension opens the vehicle page in a background tab and sends the page's full HTML and its list of images to our server. Up to 20,000 characters of the page text, and links to and descriptions of up to 60 images, are sent to <strong>OpenAI</strong> to pick out vehicle details and photos. If you are signed in to that website, the page can include what is shown to you there.</li>
+          <li><strong>Photo cleanup</strong> (MarketFill) — when you use it, our server downloads the photo you chose and sends it to <strong>OpenAI</strong> to find and remove watermarks and branding.</li>
+          <li><strong>Showing and saving photos</strong> — your browser or phone loads photos from the website that hosts them, so that website can see your IP address.</li>
+          <li><strong>Facebook listings</strong> (MarketFill) — the extension places the vehicle details and up to 20 photos into Facebook's listing form. Facebook's own privacy policy applies to what you put there.</li>
+          <li><strong>Fonts</strong> (MarketFill) — the side panel loads its fonts from <strong>Google Fonts</strong>, so Google can see your IP address.</li>
+        </ul>
+
+        <h2>Vehicle Search and VIN Lookup (iPull)</h2>
+        <ul>
+          <li><strong>Vehicle search</strong> — what you type and choose (such as make, model, trim, year, ZIP code or city and state, and distance) is sent to our server. To run a search, open a car or fill the lists in the search form, our server sends what is needed to <strong>Visor</strong>: year, make, model, trim, distance, ZIP code or city location, or the listing you opened and ZIP code. We do not include your name or email address.</li>
+          <li><strong>VIN lookup</strong> — when you decode a VIN, your phone sends it directly to the vehicle database of the U.S. National Highway Traffic Safety Administration (<strong>NHTSA</strong>).</li>
+        </ul>
+
+        <h2>Customer Details You Enter in iPull</h2>
+        <p>
+          iPull does not send the customer details, documents, photos, deals or contacts described in this section to our server. A VIN you decode goes to NHTSA, as described above.
+        </p>
+        <ul>
+          <li><strong>Insurance quote requests</strong> — the client's name, mobile number, email, address, vehicle, VIN, deal type, lien holder, driver license photo and insurance card. You send these to the representatives you pick using your phone's Messages, Mail or WhatsApp apps or its share screen. The app does not save the request. It keeps temporary copies of the license and card files and deletes them when you finish or discard the request or sign out. If the app is closed in the middle of a request, a temporary copy can stay on the phone.</li>
+          <li><strong>Trade-in requests</strong> — VIN, vehicle, mileage, condition notes, loan payoff amount, payoff document photo and vehicle photos, sent to the buyers you pick in the same way. iPull keeps temporary copies of these photos and deletes them when you leave the request or sign out, or the next time the app starts.</li>
+          <li><strong>Representative and buyer contacts</strong> — names, companies, mobile numbers, email addresses and your settings for them are saved on your phone.</li>
+          <li><strong>Deals and quotes</strong> — saved deals, including the VIN, figures and the name you give a deal, and your business name and contact line are saved on your phone. Unfinished lease and finance drafts, which can include a VIN, are also saved on your phone. The customer name and notes fields are not saved. A PDF you create can stay in the app's temporary storage for a while. Text you copy or share, and PDFs you create, can include what you entered, such as a customer name, and go where you send them.</li>
+          <li><strong>Camera and photos</strong> — the camera is used when you choose to photograph a document or vehicle. You can also pick existing photos or files. iPull saves pulled vehicle photos to your camera roll when you ask it to.</li>
+          <li><strong>Phone backups</strong> — your phone's backup service may include what iPull saves on the phone.</li>
+        </ul>
+        <p>
+          Signing out of iPull removes saved deals and business details from the phone. Representative and buyer contacts stay until you delete them, delete your account, or sign in with a different account.
         </p>
 
         <h2>How We Use Your Information</h2>
         <ul>
-          <li>To authenticate your account when you open the MarketFill extension.</li>
-          <li>To verify your subscription tier and grant or restrict access to features accordingly.</li>
-          <li>To manage your billing relationship through Stripe.</li>
+          <li>To sign you in and check which features your plan includes.</li>
+          <li>To provide the features you use, and to apply usage limits.</li>
+          <li>To manage your billing through Stripe.</li>
+          <li>To find and fix problems, using server logs and bug reports.</li>
           <li>To respond to support requests sent to our support email.</li>
         </ul>
-        <p>We do not use your information for advertising, profiling, or any purpose other than operating this service.</p>
+        <p>We do not use your information for advertising. MarketFill, iPull and this website do not include advertising or analytics trackers.</p>
 
         <h2>Payment Processing</h2>
         <p>
-          All payments are processed by <strong>Stripe</strong> (<a href="https://stripe.com/privacy" target="_blank" rel="noopener">stripe.com/privacy</a>). We never see or store your card number, CVV, or any other payment card details. Stripe provides us with a customer ID and subscription status only.
+          Payments are processed by <strong>Stripe</strong> (<a href="https://stripe.com/privacy" target="_blank" rel="noopener">stripe.com/privacy</a>). We send Stripe your account email address. You enter card details on Stripe's pages; we do not receive or store your full card number or CVV.
         </p>
 
         <h2>Data Sharing</h2>
-        <p>We do not sell, rent, or trade your personal data. We share limited data only with the following service providers, strictly to operate MarketFill:</p>
+        <p>We do not sell, rent, or trade your personal data. To operate MarketFill and iPull, data goes to these service providers as described above:</p>
         <ul>
-          <li><strong>Stripe</strong> — payment processing and subscription management.</li>
-          <li><strong>Supabase</strong> — secure cloud database where hashed passwords and account records are stored.</li>
+          <li><strong>Stripe</strong> — payments and subscriptions.</li>
+          <li><strong>Supabase</strong> — database for account, billing and bug report records.</li>
+          <li><strong>Render</strong> — hosting for our server and website.</li>
+          <li><strong>Firecrawl</strong> — reading vehicle pages.</li>
+          <li><strong>OpenAI</strong> — reading page text and editing photos.</li>
+          <li><strong>Visor</strong> — vehicle search.</li>
+          <li><strong>NHTSA</strong> — VIN lookup.</li>
+          <li><strong>Google</strong> — fonts in the MarketFill side panel.</li>
         </ul>
-        <p>Both providers operate under their own privacy policies and data processing agreements. We do not share data with any other third parties.</p>
+        <p>Each operates under its own terms and privacy policy. Apps and websites you choose to send information to, such as Messages, Mail, WhatsApp and Facebook, handle it under theirs.</p>
 
-        <h2>Chrome Extension Permissions</h2>
-        <p>MarketFill requests the following browser permissions:</p>
+        <h2>Sign-In Storage and Extension Permissions</h2>
+        <p>Your sign-in token is stored in your browser (MarketFill and this website) or in your phone's secure storage (iPull), so you do not have to sign in every time. iPull also stores there the account email that its saved records belong to. This website also keeps your email address in your browser until you log out.</p>
+        <p>MarketFill requests these browser permissions:</p>
         <ul>
-          <li><strong>Active tab / scripting</strong> — to read vehicle details from the dealer inventory page you are currently viewing, only when you click "Scrape this page".</li>
-          <li><strong>Storage</strong> — to save your login token locally in your browser so you do not have to log in every time.</li>
-          <li><strong>Tabs</strong> — to open the Facebook Marketplace listing form in a new tab and pre-fill it with vehicle data.</li>
-          <li><strong>Side panel</strong> — to display the MarketFill UI without navigating away from the dealer page.</li>
+          <li><strong>Access to websites, tabs and scripting</strong> — the extension has permission to access any website. It reads a page when you ask it to scan the page or open a vehicle, and it runs on Facebook's vehicle listing page to fill in the form.</li>
+          <li><strong>Storage</strong> — to save your sign-in token.</li>
+          <li><strong>Downloads</strong> — to save photos you choose to your computer.</li>
+          <li><strong>Side panel</strong> — to show MarketFill beside the dealer page.</li>
         </ul>
-        <p>The extension only reads page content when you explicitly initiate a scrape. It does not run in the background, track your browsing, or access any pages other than dealer inventory pages and the Facebook Marketplace listing form.</p>
 
-        <h2>Data Retention</h2>
+        <h2>Data Retention and Account Deletion</h2>
         <p>
-          Your account data is retained for as long as your account is active. You may request deletion of your account and associated data at any time by emailing us at the address below.
+          Account, billing, usage and bug report records are kept while your account exists. You can delete your account in iPull (Account, then Delete account, with your password) or by emailing us.
+        </p>
+        <p>
+          Deleting your account in iPull cancels its active subscriptions, deletes your account, usage and bug report records from our database, loses any unused credits, and removes iPull's saved deals and contacts from that phone. It does not erase Stripe's customer and payment records, entries already in server logs, messages you have sent, photos or files you have saved or shared, or data saved on other devices.
         </p>
 
         <h2>Your Rights</h2>
@@ -297,7 +341,7 @@
 
         <h2>Changes to This Policy</h2>
         <p>
-          If we make material changes to this policy, we will update the effective date above. Continued use of MarketFill after changes are posted constitutes acceptance of the updated policy.
+          If we make material changes to this policy, we will update the effective date above. Continued use of MarketFill or iPull after changes are posted constitutes acceptance of the updated policy.
         </p>
 
         <h2>Contact Us</h2>
@@ -327,7 +371,7 @@
       <span class="footer-brand"><img src="DAS_1.0.png" alt="Dylan's Auto Sales" style="height:40px;width:auto;vertical-align:middle;margin-right:8px;">Market<span style="color:#A41414">Fill</span> by Dylan's Auto Sales</span>
       <div class="footer-links">
         <a href="privacy.html">Privacy policy</a>
-        <a href="#">Terms of service</a>
+        <a href="terms.html">Terms of service</a>
       </div>
       <span class="footer-copy">&copy; 2026 Dylan's Auto Sales. All rights reserved.</span>
     </div>
