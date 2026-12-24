@@ -3,6 +3,7 @@ __pycache__/
 *.pyo
 *.pyd
 .env
+inhouse_contacts*.json
 dist/
 build/
 *.spec

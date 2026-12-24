@@ -24,9 +24,9 @@ import stripe
 # `api.main` from the repo root (how the tests import it) and as a flat `main`
 # under `uvicorn main:app` from inside api/. Support both.
 try:  # pragma: no cover - import shim
-    from . import account, places, source, source_options, usage, usage_config
+    from . import account, inhouse, places, source, source_options, usage, usage_config
 except ImportError:  # pragma: no cover - import shim
-    import account, places, source, source_options, usage, usage_config  # type: ignore
+    import account, inhouse, places, source, source_options, usage, usage_config  # type: ignore
 
 app = FastAPI()
 
@@ -1025,8 +1025,8 @@ _SCRUB_PROMPT = (
 @app.post("/fb/scrub_image")
 def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(default=None)):
     """
-    Paid tiers only (any tier with a configured allowance). Detects dealer
-    watermarks/branding on a vehicle photo (gpt-4o vision, high detail) and, if
+    Paid tiers (any tier with a configured allowance) and in-house accounts
+    only. Detects dealer watermarks/branding on a vehicle photo (gpt-4o vision, high detail) and, if
     present, returns a cleaned version (gpt-image-1.5 edit on the ACTUAL image
     bytes, so the car is preserved). Metered per §5.2.
 
@@ -1046,18 +1046,18 @@ def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(defaul
     # pattern /auth/verify uses.
     email = payload.get("email")
     row = (supabase.table("users")
-           .select("tier, current_period_start, current_period_end, "
+           .select("tier, in_house, current_period_start, current_period_end, "
                    "billing_anchor_day, scrub_credits_balance, created_at")
            .eq("email", email).execute())
     user = row.data[0] if row.data else {}
-    tier = user.get("tier") or "no_tier"
 
     # A tier with no configured allowance carries no entitlement at all: that
     # covers "no_tier" (the value meaning no active subscription) and any
     # unknown value. Driving the gate from config instead of a hardcoded "standard" is
     # what lets Pro work the day it launches, and keeps the fail-closed
-    # behaviour for everything else.
-    allowance = usage_config.tier_allowance(tier)
+    # behaviour for everything else. In-house accounts get the standard plan's
+    # allowance, so the monthly limit still applies to them.
+    allowance = inhouse.plan_allowance(user)
     if allowance is None:
         raise HTTPException(status_code=403,
                             detail="Scrub requires an active subscription.")
@@ -1079,8 +1079,8 @@ def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(defaul
                 period_start=period_start,
                 period_end=period_end,
                 # Anyone reaching this line is past the tier gate and therefore
-                # holds an active paid subscription, which is the condition
-                # under which purchased credits are spendable (§9.1).
+                # holds an active paid subscription (or is in-house), which is the
+                # condition under which purchased credits are spendable (§9.1).
                 allow_credits=True,
                 request_id=request_id,
             )
@@ -1283,7 +1283,7 @@ def auth_login(body: AuthBody):
 def auth_verify(authorization: Optional[str] = Header(default=None)):
     """
     Verify a JWT from the Authorization: Bearer <token> header.
-    - Returns { email, tier } if valid
+    - Returns { email, tier, in_house } if valid
     - Returns 401 if missing, invalid, or expired
     """
     if not authorization or not authorization.startswith("Bearer "):
@@ -1296,12 +1296,13 @@ def auth_verify(authorization: Optional[str] = Header(default=None)):
         raise HTTPException(status_code=401, detail="Invalid or expired token.")
 
     email = payload.get("email")
-    result = supabase.table("users").select("email, tier").eq("email", email).execute()
+    result = supabase.table("users").select("email, tier, in_house").eq("email", email).execute()
     if not result.data:
         raise HTTPException(status_code=401, detail="User not found.")
 
     user = result.data[0]
-    return {"email": user["email"], "tier": user["tier"]}
+    return {"email": user["email"], "tier": user["tier"],
+            "in_house": inhouse.is_in_house(user)}
 
 
 class DeleteAccountBody(BaseModel):
@@ -1345,20 +1346,20 @@ def _require_paid_pull(authorization: Optional[str]) -> dict:
 
     Same rule as /fb/scrub_image: re-read the LIVE tier from Supabase (the
     JWT's `tier` claim goes stale after a downgrade) and allow only a tier
-    with a configured allowance in usage_config. Runs before any paid call.
+    with a configured allowance in usage_config, or an in-house account. Runs
+    before any paid call.
     Fails CLOSED: if the user row can't be read, nobody gets through.
     """
     payload = _require_jwt(authorization)
     email = payload.get("email")
     try:
-        row = supabase.table("users").select("tier").eq("email", email).execute()
+        row = supabase.table("users").select("tier, in_house").eq("email", email).execute()
     except Exception as e:
         print(f"[auth] tier lookup failed, refusing pull: {e}", flush=True)
         raise HTTPException(status_code=503,
                             detail="Could not check your subscription. Try again in a moment.")
     user = row.data[0] if row.data else {}
-    tier = user.get("tier") or "no_tier"
-    if usage_config.tier_allowance(tier) is None:
+    if inhouse.plan_allowance(user) is None:
         raise HTTPException(status_code=403,
                             detail="Pulling vehicles requires an active subscription.")
     return payload
@@ -1403,7 +1404,7 @@ def usage_status(authorization: Optional[str] = Header(default=None)):
     email = payload.get("email")
 
     row = (supabase.table("users")
-           .select("id, tier, current_period_start, current_period_end, "
+           .select("id, tier, in_house, current_period_start, current_period_end, "
                    "billing_anchor_day, scrub_credits_balance, created_at")
            .eq("email", email).execute())
     if not row.data:
@@ -1411,7 +1412,7 @@ def usage_status(authorization: Optional[str] = Header(default=None)):
     user = row.data[0]
 
     tier = user.get("tier") or "no_tier"
-    allowance = usage_config.tier_allowance(tier)
+    allowance = inhouse.plan_allowance(user)
     credits = user.get("scrub_credits_balance") or 0
     period_start, period_end = usage.resolve_period(user)
 
@@ -2021,3 +2022,28 @@ def source_cities(
     _require_paid_pull(authorization)
     response.headers["Cache-Control"] = "no-store"
     return {"cities": places.suggest(q, state)}
+
+
+# =========================================================================
+# IN-HOUSE (our own accounts; rules in api/inhouse.py)
+# =========================================================================
+
+@app.get("/inhouse/contacts")
+def inhouse_contacts(response: Response, authorization: Optional[str] = Header(default=None)):
+    """
+    Insurance and wholesale contacts, for in-house accounts only.
+    - Requires valid JWT; in_house is read live from Supabase, never the token
+    - Any other account → 403, paid or not
+    - Returns { insurance: [...], wholesale: [...] }, never logged
+    """
+    payload = _require_jwt(authorization)
+    try:
+        row = supabase.table("users").select("in_house").eq("email", payload.get("email")).execute()
+    except Exception as e:
+        print(f"[inhouse] account lookup failed: {type(e).__name__}", flush=True)
+        raise HTTPException(status_code=503,
+                            detail="Could not check your account. Try again in a moment.")
+    if not (row.data and inhouse.is_in_house(row.data[0])):
+        raise HTTPException(status_code=403, detail="This account cannot see contacts.")
+    response.headers["Cache-Control"] = "no-store"
+    return inhouse.contacts()

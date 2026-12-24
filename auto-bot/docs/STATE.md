@@ -12,8 +12,19 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/fb/scrub_image` — Standard-tier watermark removal (gpt-4o detection + gpt-image-1.5 edit), JWT + tier gated
 - `/auth/register` — bcrypt hash + Supabase insert + JWT response
 - `/auth/login` — bcrypt verify + JWT response
-- `/auth/verify` — JWT decode + return {email, tier}
+- `/auth/verify` — JWT decode + return {email, tier, in_house}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
+
+## In-house accounts (IN-HOUSE-SERVER, 2026-12-24) — branch `in-house-server`, not merged or deployed
+
+`users.in_house` (boolean, default false) is live in production (migration `add_users_in_house`; record in
+`api/sql/20261224_add_users_in_house.sql`). Set it by hand in the database; no endpoint writes it. An in-house
+account passes every paid-plan check. Limits still apply: Source's daily limits, and the `standard` scrub allowance
+if its tier has none. `/auth/verify` returns `in_house`. `GET /inhouse/contacts` returns the contacts to in-house
+accounts only (`docs/ENDPOINT_CONTRACT.md` section 7). Code in `api/inhouse.py`.
+**On Render, add a secret file `inhouse_contacts.json`** (`{"insurance": [...], "wholesale": [...]}`), read from
+`/etc/secrets/` or from `INHOUSE_CONTACTS_FILE`. Never commit it. The extension and website still check only
+`tier === "standard"`, so an in-house account with no plan is still shut out there.
 
 ## Missing Stripe customers (STALE-STRIPE, 2026-12-23) — branch `fix/stale-stripe-customer`, not merged or deployed
 

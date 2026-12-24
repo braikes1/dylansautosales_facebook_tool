@@ -153,7 +153,7 @@ Logic in `api/account.py`. Deletes the signed-in user and all their rows.
 def auth_verify(authorization: Optional[str] = Header(default=None)):
     """
     Verify a JWT from the Authorization: Bearer <token> header.
-    - Returns { email, tier } if valid
+    - Returns { email, tier, in_house } if valid
     - Returns 401 if missing, invalid, or expired
     """
     if not authorization or not authorization.startswith("Bearer "):
@@ -166,12 +166,13 @@ def auth_verify(authorization: Optional[str] = Header(default=None)):
         raise HTTPException(status_code=401, detail="Invalid or expired token.")
 
     email = payload.get("email")
-    result = supabase.table("users").select("email, tier").eq("email", email).execute()
+    result = supabase.table("users").select("email, tier, in_house").eq("email", email).execute()
     if not result.data:
         raise HTTPException(status_code=401, detail="User not found.")
 
     user = result.data[0]
-    return {"email": user["email"], "tier": user["tier"]}
+    return {"email": user["email"], "tier": user["tier"],
+            "in_house": inhouse.is_in_house(user)}
 ```
 (`api/main.py:783-805`)
 
@@ -179,9 +180,10 @@ def auth_verify(authorization: Optional[str] = Header(default=None)):
 - **Request body**: none (GET).
 - **Success (200)**:
   ```json
-  {"email": "user@example.com", "tier": "no_tier"}
+  {"email": "user@example.com", "tier": "no_tier", "in_house": false}
   ```
-  or `"tier": "standard"`. This is a **live** Supabase read, not the JWT's embedded claim — confirmed
+  or `"tier": "standard"`. `in_house` is always `true` or `false`. An `in_house` account has paid access
+  whatever its `tier` says, so a client must allow `tier` paid **or** `in_house`. This is a **live** Supabase read, not the JWT's embedded claim — confirmed
   by `api/test_auth.py::TestVerify::test_verify_valid_token_returns_live_tier_from_db`, which asserts
   a token baked with `tier=no_tier` still returns `tier=standard` when the DB row has been upgraded.
 - **Errors**:
@@ -357,14 +359,14 @@ def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(defaul
 
     email = payload.get("email")
     row = (supabase.table("users")
-           .select("tier, current_period_start, current_period_end, "
+           .select("tier, in_house, current_period_start, current_period_end, "
                    "billing_anchor_day, scrub_credits_balance, created_at")
            .eq("email", email).execute())
     user = row.data[0] if row.data else {}
-    tier = user.get("tier") or "no_tier"
 
     # A tier with no configured allowance carries no entitlement at all.
-    allowance = usage_config.tier_allowance(tier)
+    # In-house accounts get the standard plan's allowance.
+    allowance = inhouse.plan_allowance(user)
     if allowance is None:
         raise HTTPException(status_code=403,
                             detail="Scrub requires an active subscription.")
@@ -446,7 +448,7 @@ def scrub_image(body: ScrubPayload, authorization: Optional[str] = Header(defaul
   | Status | Body | Cause |
   |---|---|---|
   | 401 | standard JWT error shapes | missing/invalid token |
-  | 403 | `{"detail": "Scrub requires an active subscription."}` | the live tier from Supabase has no allowance configured in `usage_limits.json` — covers `"no_tier"`, any unknown value, and a row-lookup miss (which defaults to `"no_tier"`) |
+  | 403 | `{"detail": "Scrub requires an active subscription."}` | the live tier from Supabase has no allowance configured in `usage_limits.json` — covers `"no_tier"`, any unknown value, and a row-lookup miss (which defaults to `"no_tier"`). Never for an `in_house` account, which gets the `standard` allowance if its tier has none |
   | 422 | FastAPI validation shape | `image_url` missing |
 
 ---
@@ -513,7 +515,7 @@ Before this, `/bugs` (added in 88e54c3) was not documented here.
 
 Search and one-car detail over the Visor API, and names for the search form. Logic: `api/source.py`,
 `api/source_options.py`, `api/places.py`; tests: `api/test_source.py`, `api/test_source_options.py`.
-All need `Authorization: Bearer <jwt>` and a live paid plan (`_require_paid_pull`, same 401/403/503
+All need `Authorization: Bearer <jwt>` and a live paid plan or `in_house` (`_require_paid_pull`, same 401/403/503
 as the pull endpoints). Nothing from Visor is stored, except make, model, trim and year names, kept in
 memory for 24 hours. Responses are sent with `Cache-Control: no-store`.
 
@@ -740,6 +742,24 @@ The monthly spend cap in the Visor dashboard is the hard stop.
 
 ---
 
+## 7. In-house contacts — `GET /inhouse/contacts`
+
+Insurance and wholesale contacts for our own accounts (`users.in_house`). Logic: `api/inhouse.py`; tests:
+`api/test_inhouse.py`. Sent with `Cache-Control: no-store`. A client must not log or store the answer.
+
+- **Auth header**: `Authorization: Bearer <jwt>`, required. `in_house` is read live from the database.
+- **Success (200)**: `{"insurance": [...], "wholesale": [...]}`. Both lists are always there. Entries are
+  passed on exactly as they are in the file. No file on the server means two empty lists.
+- **Errors**:
+  | Status | Body | Cause |
+  |---|---|---|
+  | 401 | same bodies as `/auth/verify` | no JWT or bad JWT |
+  | 403 | `{"detail": "This account cannot see contacts."}` | not an in-house account, paid or not |
+  | 503 | `{"detail": "Contacts are not available right now."}` | the file is there but cannot be read or has the wrong shape |
+  | 503 | `{"detail": "Could not check your account. Try again in a moment."}` | database unreachable |
+
+---
+
 # GAPS
 
 ### 1. Login — endpoint exists, serves the mobile need as-is.
@@ -799,7 +819,7 @@ available the same way for account creation.
   here — flagging it per the task's constraints.
 
 ### 4. Read subscription tier — endpoint exists, serves the mobile need as-is.
-`GET /auth/verify` (`api/main.py:546-568`) takes the Bearer JWT and returns `{email, tier}` read
+`GET /auth/verify` (`api/main.py:546-568`) takes the Bearer JWT and returns `{email, tier, in_house}` read
 live from Supabase (confirmed by `api/test_auth.py`'s explicit stale-JWT-vs-live-DB test). No
 extension-specific behavior — a mobile client calls it exactly as documented above.
 
