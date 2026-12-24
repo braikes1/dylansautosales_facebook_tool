@@ -52,6 +52,8 @@ class FakeDB:
             **{t: [{"id": "mine1", "user_id": "u1"}, {"id": "mine2", "user_id": "u1"},
                    {"id": "other", "user_id": "u2"}] for t in GONE},
         }
+        self.pictures = ["u1/a.jpg", "u1/b.jpg", "u2/c.jpg"]
+        self.storage = SimpleNamespace(from_=lambda name: FakeBucket(self, name))
 
     def table(self, name):
         return FakeQuery(self, name)
@@ -61,6 +63,26 @@ class FakeDB:
 
     def users(self):
         return [u["id"] for u in self.tables["users"]]
+
+
+class FakeBucket:
+    def __init__(self, db, name):
+        assert name == "bug-screenshots"
+        self.db = db
+
+    def _maybe_fail(self, action):
+        if self.db.fail_on == (action, "pictures"):
+            raise RuntimeError(f"storage is down for {EMAIL}")
+
+    def list(self, folder, _options):
+        self._maybe_fail("list")
+        return [{"name": p.split("/")[1]} for p in self.db.pictures if p.startswith(folder + "/")]
+
+    def remove(self, paths):
+        self._maybe_fail("remove")
+        self.db.log.append(("delete", "pictures"))
+        self.db.pictures = [p for p in self.db.pictures if p not in paths]
+        return [{"name": p} for p in paths]
 
 
 class FakeQuery:
@@ -178,6 +200,7 @@ def _assert_untouched(world):
     assert world.log == []
     assert world.db.users() == ["u1", "u2"]
     assert all(rows == ["mine1", "mine2", "other"] for rows in world.db.left().values())
+    assert world.db.pictures == ["u1/a.jpg", "u1/b.jpg", "u2/c.jpg"]
 
 
 # ── success ──────────────────────────────────────────────────────────────────
@@ -187,6 +210,7 @@ def test_deletes_every_row_of_this_user_and_nobody_else(world):
     assert (resp.status_code, resp.json()) == (200, {"deleted": True})
     assert world.db.users() == ["u2"]
     assert world.db.left() == GONE
+    assert world.db.pictures == ["u2/c.jpg"]
 
 
 def test_cancels_every_subscription_before_the_first_delete(world):
@@ -195,7 +219,7 @@ def test_cancels_every_subscription_before_the_first_delete(world):
     assert _post().status_code == 200
     assert world.log == [("cancel", "sub_a"), ("cancel", "sub_b"),
                          ("delete", "bug_reports"), ("delete", "usage_ledger"),
-                         ("delete", "usage_periods"), ("delete", "users")]
+                         ("delete", "usage_periods"), ("delete", "pictures"), ("delete", "users")]
 
 
 @pytest.mark.parametrize("status", ["active", "trialing", "past_due", "unpaid", "paused", "incomplete"])
@@ -380,6 +404,39 @@ def test_a_failed_delete_keeps_the_account_so_it_can_be_retried(world, table):
     world.db.fail_on = None
     assert _post().status_code == 200
     assert world.db.left() == GONE
+
+
+@pytest.mark.parametrize("action", ["list", "remove"])
+def test_failed_picture_delete_keeps_the_account_so_it_can_be_retried(world, action, capfd):
+    world.db.fail_on = (action, "pictures")
+    assert _post().status_code == 503
+    assert "u1" in world.db.users()
+    assert EMAIL not in "".join(capfd.readouterr())
+
+    world.db.fail_on = None
+    assert _post().status_code == 200
+    assert world.db.users() == ["u2"]
+    assert world.db.pictures == ["u2/c.jpg"]
+
+
+@pytest.mark.parametrize("storage_fails", [False, True])
+def test_a_picture_added_during_the_delete_is_removed_too(world, storage_fails, monkeypatch, capfd):
+    real = FakeQuery.execute
+
+    def execute(query):
+        result = real(query)
+        if (query.action, query.name) == ("delete", "users"):
+            world.db.pictures.append("u1/late.jpg")
+            world.db.fail_on = ("list", "pictures") if storage_fails else None
+        return result
+
+    monkeypatch.setattr(FakeQuery, "execute", execute)
+    resp = _post()
+    assert (resp.status_code, resp.json()) == (200, {"deleted": True})
+    assert ("u1/late.jpg" in world.db.pictures) == storage_fails
+    out = capfd.readouterr().out
+    assert ("last screenshot check failed" in out) == storage_fails
+    assert EMAIL not in out
 
 
 def test_failed_lookup_is_503_and_changes_nothing(world):

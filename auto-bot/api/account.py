@@ -1,7 +1,7 @@
 # api/account.py
 #
 # Account deletion (POST /auth/delete-account): check the password, cancel the
-# user's Stripe subscriptions, then delete their rows.
+# user's Stripe subscriptions, then delete their rows and bug screenshots.
 #
 # Never log a password, an email or a third-party error message here: Stripe
 # and Postgres errors can quote the email. Log ids and exception types only.
@@ -15,6 +15,12 @@ from typing import Callable, Deque, Dict, List, Optional
 import bcrypt
 import stripe
 from fastapi import HTTPException
+
+# Loaded two ways, like main.py.
+try:  # pragma: no cover - import shim
+    from . import screenshots
+except ImportError:  # pragma: no cover - import shim
+    import screenshots  # type: ignore
 
 # Every table with a foreign key to users.id, read from the live database on
 # 2026-12-23. All three cascade there, but the rows are deleted by name so this
@@ -145,11 +151,26 @@ def _delete_rows(supabase, user_id: str) -> None:
     try:
         for table in USER_TABLES:
             supabase.table(table).delete().eq("user_id", user_id).execute()
+        screenshots.delete_all(supabase, user_id)
         supabase.table("users").delete().eq("id", user_id).execute()
     except Exception as e:
         print(f"[account] delete failed for user {user_id}: {type(e).__name__}", flush=True)
         raise HTTPException(status_code=503,
                             detail="Could not finish deleting your account. Try again in a moment.")
+
+
+def _delete_late_screenshots(supabase, user_id: str) -> None:
+    """
+    A bug report sent during the delete can add a picture after the first pass.
+    With the users row gone a later report is not saved, and POST /bugs removes
+    its picture. Never raises: the account is already deleted, so the user could
+    not retry.
+    """
+    try:
+        screenshots.delete_all(supabase, user_id)
+    except Exception as e:
+        print(f"[account] last screenshot check failed for user {user_id}: "
+              f"{type(e).__name__}", flush=True)
 
 
 def delete_account(supabase, email: str, password: str) -> None:
@@ -174,4 +195,5 @@ def delete_account(supabase, email: str, password: str) -> None:
 
     _cancel_subscriptions(user, email)
     _delete_rows(supabase, user["id"])
+    _delete_late_screenshots(supabase, user["id"])
     print(f"[account] deleted user {user['id']}", flush=True)

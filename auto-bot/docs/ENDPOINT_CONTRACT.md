@@ -115,15 +115,15 @@ def auth_register(body: AuthBody):
 
 ### `POST /auth/delete-account` (permanent, cannot be undone)
 
-Logic in `api/account.py`. Deletes the signed-in user and all their rows.
+Logic in `api/account.py`. Deletes the signed-in user, all their rows and their bug screenshots.
 
 - **Auth header**: `Authorization: Bearer <jwt>`, required. The account comes from the JWT only.
 - **Request body**: `{"password": "..."}`, the account's current password.
 - **Success (200)**: `{"deleted": true}`. The old JWT now gets 401 from `/auth/verify`. Sign the user out
   and clear local data.
 - **Order**: check the password, cancel every Stripe subscription that can still charge the user (at once,
-  no refund), delete `bug_reports`, `usage_ledger` and `usage_periods` rows, then the `users` row. Unused
-  scrub credits are lost: say so before the user confirms.
+  no refund), delete `bug_reports`, `usage_ledger` and `usage_periods` rows, then the user's bug screenshots,
+  then the `users` row. Unused scrub credits are lost: say so before the user confirms.
 - **Which subscriptions**: all of them on every Stripe customer that this account's checkouts created, and on
   the customer stored in `users`. One made by hand in the Stripe dashboard on any other customer is not found.
   A customer that Stripe says does not exist counts as having none.
@@ -471,7 +471,8 @@ Before this, `/bugs` (added in 88e54c3) was not documented here.
     "page": "string | null",
     "site_url": "string | null",
     "error_type": "string | null",
-    "device": "string | null"
+    "device": "string | null",
+    "screenshot": "base64 JPEG | null"
   }
   ```
   | Field | Required | Rule (a violation returns 422) |
@@ -483,12 +484,19 @@ Before this, `/bugs` (added in 88e54c3) was not documented here.
   | `site_url` | no | null, or matches `^https?://` (case-insensitive) and at most 2048 characters |
   | `error_type` | no | null, or one of `download_failed`, `pictures_missing`, `no_pictures`, `other` |
   | `device` | no | null, or at most 200 characters (the app sends `"<platform> <os version>"`) |
+  | `screenshot` | no | never a 422, see Screenshot |
 
   These are the same rules as the CHECK constraints in `api/sql/20261210_bug_reports_context.sql`.
 - **What is inserted** into `bug_reports`: always `user_id`, `description`, `category`,
   `app_version` (null when not sent). Each of `page`, `site_url`, `error_type`, `device` is
   included **only when it is not null**, so an old-style body inserts exactly the old 4 keys.
   `status` defaults to `'open'` and `created_at` to `now()` in the database.
+- **Screenshot** (`api/screenshots.py`): plain base64 of a JPEG, at most 3 MB (3,145,728 bytes) decoded. No
+  `data:image/jpeg;base64,` prefix and no line breaks. It is saved in the private bucket `bug-screenshots` as
+  `<user_id>/<random id>.jpg`, and that path goes in `screenshot_path`. The API never returns a link to it.
+  When a screenshot was sent, the answer also has `"screenshot_saved": true` or `false`. `false` means the
+  picture was refused or the upload failed, and **the report itself was saved**: do not send it again.
+  With no `screenshot`, or null, the answer has no `screenshot_saved`.
 - **Success (200)**: the inserted row as Supabase returns it:
   ```json
   {"bug_report": {"id": "uuid", "user_id": "uuid", "description": "...", "category": "other",
@@ -502,7 +510,7 @@ Before this, `/bugs` (added in 88e54c3) was not documented here.
   | 401 | `{"detail": "Missing or malformed Authorization header."}` | no header / no `Bearer ` prefix |
   | 401 | `{"detail": "Invalid or expired token."}` | bad signature, wrong secret, expired |
   | 404 | `{"detail": "User not found."}` | JWT valid but the email has no `users` row (note: 404 here, not 401 as in `/auth/verify`) |
-  | 422 | FastAPI validation shape | `description`/`category` missing, a wrong type, or a field above breaking its rule |
+  | 422 | FastAPI validation shape | `description`/`category` missing, a wrong type, or a field above breaking its rule. It can repeat what was sent, screenshot included, so do not log it |
 - **Deploy order**: apply `api/sql/20261210_bug_reports_context.sql` **before** deploying a
   backend with these fields. Otherwise a body that sends any of the 4 new fields makes the insert
   fail with a bare 500 (unknown column). A backend from before this change ignores the 4 fields.

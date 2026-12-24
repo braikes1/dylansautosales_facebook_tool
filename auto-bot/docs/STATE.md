@@ -15,6 +15,15 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier, in_house}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
+## Bug report screenshots (BUG-SHOT-SERVER, 2026-12-24) — branch `bug-shot-server`, not merged or deployed
+
+`POST /bugs` takes an optional `screenshot` (base64 JPEG, 3 MB). It goes to the private bucket `bug-screenshots`
+and its path to `bug_reports.screenshot_path`. Column and bucket are live in production (migration
+`bug_reports_screenshot`; record in `api/sql/20261224_bug_reports_screenshot.sql`). A bad picture or a failed upload
+never loses the report. Deleting an account deletes its pictures. Code in `api/screenshots.py`; shape in
+`docs/ENDPOINT_CONTRACT.md` section 5. No new env var. To see a picture, open the bucket in the Supabase dashboard.
+Tested with fakes only, never against the real bucket.
+
 ## In-house accounts (IN-HOUSE-SERVER, 2026-12-24) — branch `in-house-server`, not merged or deployed
 
 `users.in_house` (boolean, default false) is live in production (migration `add_users_in_house`; record in

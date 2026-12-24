@@ -1,7 +1,7 @@
 # api/main.py
 from fastapi import FastAPI, HTTPException, Header, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from bs4 import BeautifulSoup
 from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAI
@@ -10,7 +10,7 @@ import re
 import json
 import requests
 import urllib.parse
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 import uuid
 from datetime import datetime, timezone
@@ -24,9 +24,9 @@ import stripe
 # `api.main` from the repo root (how the tests import it) and as a flat `main`
 # under `uvicorn main:app` from inside api/. Support both.
 try:  # pragma: no cover - import shim
-    from . import account, inhouse, places, source, source_options, usage, usage_config
+    from . import account, inhouse, places, screenshots, source, source_options, usage, usage_config
 except ImportError:  # pragma: no cover - import shim
-    import account, inhouse, places, source, source_options, usage, usage_config  # type: ignore
+    import account, inhouse, places, screenshots, source, source_options, usage, usage_config  # type: ignore
 
 app = FastAPI()
 
@@ -1317,7 +1317,7 @@ def auth_delete_account(body: DeleteAccountBody,
     - Requires valid JWT; the account comes only from the JWT, never the body
     - Wrong password → 403, nothing changes
     - Cancels every live Stripe subscription first; if one fails → 502, nothing deleted
-    - Then deletes the user's rows, the users row last
+    - Then deletes the user's rows and bug screenshots, the users row last
     """
     payload = _require_jwt(authorization)
     account.delete_account(supabase, payload.get("email"), body.password)
@@ -1829,6 +1829,8 @@ class BugReportBody(BaseModel):
     site_url: Optional[str] = None
     error_type: Optional[str] = None
     device: Optional[str] = None
+    # Base64 JPEG. Any type is let in: a bad picture must not lose the report.
+    screenshot: Any = Field(default=None, repr=False)
 
     @field_validator("site_url")
     @classmethod
@@ -1864,6 +1866,9 @@ def submit_bug_report(body: BugReportBody, authorization: Optional[str] = Header
     - user_id comes only from the JWT's user, never from the body
     - Inserts into Supabase 'bug_reports' (status defaults to 'open')
     - page, site_url, error_type and device are inserted only when sent
+    - screenshot goes to a private bucket (api/screenshots.py). If it is bad or the
+      upload fails, the report is still saved. screenshot_saved is returned only
+      when a screenshot was sent
     """
     payload = _require_jwt(authorization)
     email = payload.get("email")
@@ -1884,9 +1889,20 @@ def submit_bug_report(body: BugReportBody, authorization: Optional[str] = Header
         if value is not None:
             row[key] = value
 
-    inserted = supabase.table("bug_reports").insert(row).execute()
+    if body.screenshot is None:
+        inserted = supabase.table("bug_reports").insert(row).execute()
+        return {"bug_report": inserted.data[0]}
 
-    return {"bug_report": inserted.data[0]}
+    path = screenshots.save(supabase, user_id, body.screenshot)
+    if path:
+        row["screenshot_path"] = path
+    try:
+        inserted = supabase.table("bug_reports").insert(row).execute()
+    except Exception:
+        if path:
+            screenshots.discard(supabase, path)
+        raise
+    return {"bug_report": inserted.data[0], "screenshot_saved": path is not None}
 
 
 # =========================================================================
