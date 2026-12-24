@@ -94,11 +94,28 @@ def _stripe_customers(email: str, stored_customer_id: Optional[str]) -> List[str
     return list(dict.fromkeys(c for c in [stored_customer_id, *ours] if c))
 
 
+def is_missing_customer(error: Exception) -> bool:
+    """
+    True only if Stripe says the customer itself does not exist.
+
+    `param` matters: a missing subscription or price is resource_missing too.
+    """
+    return (isinstance(error, stripe.InvalidRequestError)
+            and error.code == "resource_missing" and error.param == "customer")
+
+
 def _live_subscriptions(customer_id: str) -> List[str]:
     if not customer_id:  # Stripe would list every customer's subscriptions
         raise ValueError("no customer id")
-    subs = stripe.Subscription.list(customer=customer_id, status="all", limit=100)
-    return [s.id for s in subs.auto_paging_iter() if s.status not in ENDED_STATUSES]
+    try:
+        subs = stripe.Subscription.list(customer=customer_id, status="all", limit=100)
+        return [s.id for s in subs.auto_paging_iter() if s.status not in ENDED_STATUSES]
+    except stripe.InvalidRequestError as e:
+        if not is_missing_customer(e):
+            raise
+        print(f"[account] stripe customer {customer_id} does not exist, "
+              "counted as no subscriptions", flush=True)
+        return []
 
 
 def _cancel_subscriptions(user: dict, email: str) -> None:

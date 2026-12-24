@@ -15,6 +15,15 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
+## Missing Stripe customers (STALE-STRIPE, 2026-12-23) — branch `fix/stale-stripe-customer`, not merged or deployed
+
+A `users.stripe_customer_id` that Stripe does not know (`resource_missing` on `customer`) made `/billing/portal`
+return 500 and blocked `/auth/delete-account` with 502. The portal now returns the same 400 as having no
+subscription, and the delete counts that customer as having no subscriptions. Other Stripe errors are unchanged.
+The stored id is not cleared. Both log it: search Render's logs for `does not exist`.
+**A valid Stripe key for the wrong mode or account makes every customer look missing**, and a delete would then
+remove the account without canceling its subscription. Check the key in Render before deploying.
+
 ## `POST /auth/delete-account` (2026-12-23) — branch `delete-account`, not merged or deployed
 
 Password check, then cancel the user's Stripe subscriptions, then delete their rows. Code in `api/account.py`;

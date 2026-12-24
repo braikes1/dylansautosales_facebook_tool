@@ -1779,6 +1779,7 @@ def billing_portal(authorization: Optional[str] = Header(default=None)):
     Create a Stripe Customer Portal session so users can manage/cancel.
     - Requires valid JWT
     - Looks up the user's stripe_customer_id in Supabase
+    - No stored customer, or Stripe says it does not exist → 400
     - Returns { portal_url }
     """
     payload = _require_jwt(authorization)
@@ -1788,14 +1789,21 @@ def billing_portal(authorization: Optional[str] = Header(default=None)):
     if not result.data:
         raise HTTPException(status_code=404, detail="User not found.")
 
+    no_subscription = HTTPException(status_code=400, detail="No active subscription found for this account.")
     customer_id = result.data[0].get("stripe_customer_id")
     if not customer_id:
-        raise HTTPException(status_code=400, detail="No active subscription found for this account.")
+        raise no_subscription
 
-    portal_session = stripe.billing_portal.Session.create(
-        customer=customer_id,
-        return_url=f"{_WEBSITE_BASE}/account.html",
-    )
+    try:
+        portal_session = stripe.billing_portal.Session.create(
+            customer=customer_id,
+            return_url=f"{_WEBSITE_BASE}/account.html",
+        )
+    except stripe.InvalidRequestError as e:
+        if not account.is_missing_customer(e):
+            raise
+        print(f"[billing] portal: stripe customer {customer_id} does not exist", flush=True)
+        raise no_subscription
     return {"portal_url": portal_session.url}
 
 

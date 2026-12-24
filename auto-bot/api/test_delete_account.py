@@ -104,6 +104,7 @@ class FakeStripe:
         self.subs = {}      # sub id -> [customer id, status]
         self.sessions = []  # completed checkouts: (customer id, client_reference_id)
         self.fail = set()   # call names, customer ids or sub ids that raise
+        self.errors = {}    # the same names -> the exact error to raise
         self.cancel_result = "canceled"
 
     def add(self, sub_id, customer, status="active", account_email=EMAIL):
@@ -111,6 +112,8 @@ class FakeStripe:
         self.sessions.append((customer, account_email))
 
     def _maybe_fail(self, what):
+        if what in self.errors:
+            raise self.errors[what]
         if what in self.fail:
             raise stripe.StripeError(f"stripe is down for {EMAIL}")
 
@@ -295,6 +298,58 @@ def test_any_stripe_failure_deletes_nothing(world, broken):
     assert _post().status_code == 200
     assert world.pay.live() == []
     assert world.db.users() == ["u2"]
+
+
+def _invalid(param="customer", code="resource_missing"):
+    return stripe.InvalidRequestError(f"No such customer: 'cus_x' ({EMAIL})", param, code=code)
+
+
+@pytest.mark.parametrize("missing", [["cus_new"], ["cus_old"], ["cus_new", "cus_old"]])
+def test_a_customer_stripe_does_not_know_has_no_subscriptions(world, missing, capfd):
+    """The others found for this user are still canceled."""
+    subs = {"cus_new": "sub_new", "cus_old": "sub_old", "cus_older": "sub_older"}
+    for customer, sub in subs.items():
+        world.pay.add(sub, customer)
+    world.pay.errors = {c: _invalid() for c in missing}
+    assert _post().status_code == 200
+    canceled = {what for step, what in world.log if step == "cancel"}
+    assert canceled == {s for c, s in subs.items() if c not in missing}
+    assert world.db.users() == ["u2"]
+    assert world.db.left() == GONE
+    out = "".join(capfd.readouterr())
+    assert all(c in out for c in missing)
+    assert EMAIL not in out
+
+
+def test_a_customer_that_goes_missing_between_pages_has_no_subscriptions(world, monkeypatch):
+    def pages():
+        raise _invalid()
+        yield
+    monkeypatch.setattr(stripe.Subscription, "list",
+                        lambda **k: SimpleNamespace(auto_paging_iter=pages))
+    assert _post().status_code == 200
+
+
+@pytest.mark.parametrize("where,error", [
+    ("cus_new", _invalid(param="subscription")),
+    ("cus_new", _invalid(param=None)),
+    ("cus_new", _invalid(code="parameter_invalid_empty")),
+    ("cus_new", _invalid(code=None)),
+    ("cus_new", stripe.AuthenticationError("bad key", code="resource_missing")),
+    ("cus_new", stripe.PermissionError("no access")),
+    ("cus_new", stripe.RateLimitError("slow down")),
+    ("cus_new", stripe.APIConnectionError("no network")),
+    ("sessions", _invalid()),
+    ("sub_a", _invalid()),
+    ("sub_a", _invalid(param="id")),
+])
+def test_every_other_stripe_error_still_deletes_nothing(world, where, error):
+    """Next to a missing customer, too: that must not hide a real failure."""
+    world.pay.add("sub_gone", "cus_gone")
+    world.pay.add("sub_a", "cus_new")
+    world.pay.errors = {"cus_gone": _invalid(), where: error}
+    assert _post().status_code == 502
+    _assert_untouched(world)
 
 
 def test_never_asks_stripe_for_subscriptions_without_a_customer(world):

@@ -367,6 +367,50 @@ class TestPortal:
 
         assert resp.status_code == 400
 
+    def _portal_with_stripe_answer(self, status, error):
+        """Fake only the HTTP answer, so stripe-python builds the real exception."""
+        import requests
+        from api.main import app
+        answer = requests.Response()
+        answer.status_code = status
+        answer._content = json.dumps({"error": error}).encode()
+        with patch("api.main.supabase",
+                   _mock_supabase_user("user@test.com", stripe_customer_id="cus_gone")), \
+             patch("api.main.stripe.api_key", "sk_test_fakekey"), \
+             patch("api.main.stripe.max_network_retries", 0), \
+             patch("requests.Session.request", return_value=answer) as sent:
+            resp = TestClient(app, raise_server_exceptions=False).post(
+                "/billing/portal", headers=_auth_header("user@test.com"))
+        assert sent.call_count == 1
+        return resp
+
+    @pytest.mark.parametrize("status", [400, 404])
+    def test_customer_stripe_does_not_know_is_the_same_400(self, status, capfd):
+        from api.main import app
+        with patch("api.main.supabase", _mock_supabase_user("user@test.com")):
+            none_stored = TestClient(app).post("/billing/portal", headers=_auth_header("user@test.com"))
+
+        resp = self._portal_with_stripe_answer(status, {
+            "type": "invalid_request_error", "code": "resource_missing", "param": "customer",
+            "message": "No such customer: 'cus_gone' (user@test.com)"})
+
+        assert resp.status_code == none_stored.status_code == 400
+        assert resp.json() == none_stored.json()
+        out = "".join(capfd.readouterr())
+        assert "cus_gone" in out
+        assert "user@test.com" not in out
+
+    @pytest.mark.parametrize("status,error", [
+        (404, {"type": "invalid_request_error", "code": "resource_missing", "param": "configuration"}),
+        (404, {"type": "invalid_request_error", "code": "resource_missing"}),
+        (400, {"type": "invalid_request_error", "code": "parameter_invalid_empty", "param": "customer"}),
+        (400, {"type": "invalid_request_error", "message": "No such customer: 'cus_gone'"}),
+        (401, {"type": "invalid_request_error", "message": "Invalid API Key"}),
+        (500, {"type": "api_error"}),
+    ])
+    def test_every_other_stripe_error_is_still_500(self, status, error):
+        assert self._portal_with_stripe_answer(status, error).status_code == 500
+
     def test_rejects_missing_jwt(self):
         """No JWT → 401."""
         from api.main import app
