@@ -24,9 +24,9 @@ import stripe
 # `api.main` from the repo root (how the tests import it) and as a flat `main`
 # under `uvicorn main:app` from inside api/. Support both.
 try:  # pragma: no cover - import shim
-    from . import places, source, source_options, usage, usage_config
+    from . import account, places, source, source_options, usage, usage_config
 except ImportError:  # pragma: no cover - import shim
-    import places, source, source_options, usage, usage_config  # type: ignore
+    import account, places, source, source_options, usage, usage_config  # type: ignore
 
 app = FastAPI()
 
@@ -1302,6 +1302,25 @@ def auth_verify(authorization: Optional[str] = Header(default=None)):
 
     user = result.data[0]
     return {"email": user["email"], "tier": user["tier"]}
+
+
+class DeleteAccountBody(BaseModel):
+    password: str
+
+
+@app.post("/auth/delete-account")
+def auth_delete_account(body: DeleteAccountBody,
+                        authorization: Optional[str] = Header(default=None)):
+    """
+    Permanently delete the signed-in user (logic and rules in api/account.py).
+    - Requires valid JWT; the account comes only from the JWT, never the body
+    - Wrong password → 403, nothing changes
+    - Cancels every live Stripe subscription first; if one fails → 502, nothing deleted
+    - Then deletes the user's rows, the users row last
+    """
+    payload = _require_jwt(authorization)
+    account.delete_account(supabase, payload.get("email"), body.password)
+    return {"deleted": True}
 
 
 # =========================================================================

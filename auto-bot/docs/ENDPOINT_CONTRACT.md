@@ -113,6 +113,36 @@ def auth_register(body: AuthBody):
 - Same request shape as login. Success (200): `{"token": "..."}`, tier always `"no_tier"` at creation.
 - Error: **400** `{"detail": "An account with that email already exists."}` if the email is taken.
 
+### `POST /auth/delete-account` (permanent, cannot be undone)
+
+Logic in `api/account.py`. Deletes the signed-in user and all their rows.
+
+- **Auth header**: `Authorization: Bearer <jwt>`, required. The account comes from the JWT only.
+- **Request body**: `{"password": "..."}`, the account's current password.
+- **Success (200)**: `{"deleted": true}`. The old JWT now gets 401 from `/auth/verify`. Sign the user out
+  and clear local data.
+- **Order**: check the password, cancel every Stripe subscription that can still charge the user (at once,
+  no refund), delete `bug_reports`, `usage_ledger` and `usage_periods` rows, then the `users` row. Unused
+  scrub credits are lost: say so before the user confirms.
+- **Which subscriptions**: all of them on every Stripe customer that this account's checkouts created, and on
+  the customer stored in `users`. One made by hand in the Stripe dashboard on any other customer is not found.
+- **Limit**: 5 attempts per user in 15 minutes, right or wrong password. Kept in memory, so a server restart
+  clears it.
+- **Errors**:
+  | Status | Body | Cause |
+  |---|---|---|
+  | 401 | same bodies as `/auth/verify` | no JWT, bad JWT, or the account no longer exists |
+  | 403 | `{"detail": "Wrong password."}` | nothing changed. Do **not** sign the user out |
+  | 422 | FastAPI validation shape | `password` missing or not a string. It repeats what was sent, so do not log it |
+  | 429 | `{"detail": "Too many attempts. Try again later."}` | see Limit; `Retry-After` header in seconds |
+  | 502 | `{"detail": "Could not cancel your subscription, so your account was not deleted. Try again in a moment."}` | Stripe failed. This request deleted no rows. If the user had several subscriptions, some may already be canceled. If it never goes away, check the Stripe key, `users.stripe_customer_id`, and whether one of the user's older Stripe customers was deleted |
+  | 503 | `{"detail": "Could not check your account. Try again in a moment."}` | database unreachable, nothing changed |
+  | 503 | `{"detail": "Could not finish deleting your account. Try again in a moment."}` | subscriptions are canceled and some rows may be gone. The `users` row goes last, so the user can sign in and retry |
+
+  Every 502 and 503 is safe to retry. On a retry, or after a timeout, 401 `User not found.` means the
+  account is already deleted. Send one request at a time.
+- **Not deleted**: Stripe keeps its own customer and payment records.
+
 ---
 
 ## 2. Read subscription tier — `GET /auth/verify`

@@ -15,6 +15,14 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
+## `POST /auth/delete-account` (2026-12-23) — branch `delete-account`, not merged or deployed
+
+Password check, then cancel the user's Stripe subscriptions, then delete their rows. Code in `api/account.py`;
+shape and errors in `docs/ENDPOINT_CONTRACT.md` section 1. **A new table that holds user data must be added to
+`USER_TABLES`** (a test fails if `api/sql/` adds one with a foreign key to `users`). No schema change, no new env
+var. Each deletion reads all completed Stripe checkouts, one call per 100: fine now, slow at many thousands.
+Tested with fakes only, never against the real database or Stripe.
+
 ## Source: form lists, autofill and city search (2026-12-22) — branch `source-options`, not merged or deployed
 
 `GET /source/options`, `/source/suggest`, `/source/cities`, and `/source/search` by `city` and `state`. Paid
