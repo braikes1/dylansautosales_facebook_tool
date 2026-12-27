@@ -15,6 +15,13 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier, in_house}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
+## State tax rules data (TAX-50-RULES, 2026-12-26): branch `tax-50-rules`, not merged
+
+`api/data/state_tax_rules.json` holds car tax rules for the 50 states and DC, in effect January 1, 2027. Nothing in the
+app reads it yet. `null` means no official source answered: show it as unknown, never as zero or "not taxed".
+`docs/TAX_RULES_REVIEW.md` lists the nulls, the checker's disputes and the weak answers. `docs/TAX_RATE_FILES_REPORT.md`
+lists the official local rate files. The file has no local rates in it. Many rules change on July 1, so it needs a re-check.
+
 ## Bug report screenshots (BUG-SHOT-SERVER, 2026-12-24) — branch `bug-shot-server`, not merged or deployed
 
 `POST /bugs` takes an optional `screenshot` (base64 JPEG, 3 MB). It goes to the private bucket `bug-screenshots`
