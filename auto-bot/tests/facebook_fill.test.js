@@ -217,13 +217,26 @@ browserTest('one list shared by every dropdown still works while it fades out', 
   assert.equal(picked['Fuel type'], 'Gasoline');
 });
 
-browserTest('a real mileage is always used as it is', () => {
+browserTest('a mileage of 300 or more is used as it is, and the description is not changed', () => {
   for (const [mileage, condition, typed] of [
-    ['12,345 miles', 'Like New', '12345'], ['12 miles', 'New', '12'], ['12.5 mi', 'New', '13'], ['54k miles', 'Used', '54000'],
+    ['12,345 miles', 'Like New', '12345'], ['300', 'New', '300'], ['301 miles', 'Used', '301'], ['54k miles', 'Used', '54000'],
     ['Mileage: 54,233', 'Used', '54233'],
   ]) {
-    assert.equal(fill({ mileage, condition }).boxes.Mileage, typed, `${mileage}, ${condition}`);
+    const { boxes } = fill({ mileage, condition });
+    assert.equal(boxes.Mileage, typed, `${mileage}, ${condition}`);
+    assert.equal(boxes.Description, CAR.description, `${mileage}, ${condition}`);
   }
+});
+
+browserTest('a mileage under 300 is typed as 300, and the description gives the real one', () => {
+  for (const [mileage, condition, actual] of [
+    ['12 miles', 'New', '12'], ['299', 'Used', '299'], ['0', 'New', '0'], ['0 miles', 'Used', '0'], ['12.5 mi', 'New', '12.5'],
+  ]) {
+    const { boxes } = fill({ mileage, condition });
+    assert.equal(boxes.Mileage, '300', `${mileage}, ${condition}`);
+    assert.equal(boxes.Description, `${CAR.description}\n\nActual miles: ${actual}`, `${mileage}, ${condition}`);
+  }
+  assert.equal(fill({ mileage: '12', description: '' }).boxes.Description, 'Actual miles: 12');
 });
 
 browserTest('a mileage that cannot be read for sure is left empty', () => {
@@ -234,7 +247,9 @@ browserTest('a mileage that cannot be read for sure is left empty', () => {
 
 browserTest('without a mileage only a new car gets 300, and the rest stay empty', () => {
   for (const [condition, typed] of [['New', '300'], ['Like New', ''], ['Certified Pre-Owned', ''], ['Used', ''], ['', '']]) {
-    assert.equal(fill({ mileage: '', condition }).boxes.Mileage, typed, `condition: "${condition}"`);
+    const { boxes } = fill({ mileage: '', condition });
+    assert.equal(boxes.Mileage, typed, `condition: "${condition}"`);
+    assert.equal(boxes.Description, CAR.description);
   }
 });
 

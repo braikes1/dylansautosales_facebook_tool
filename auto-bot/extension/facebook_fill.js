@@ -461,10 +461,11 @@
     return "Good";
   }
 
-  // Digits to type for mileage, or "" to leave the box empty. A real mileage is
-  // never changed, even a low one. Only a new car without one gets the default.
+  // `typed` goes in the mileage box ("" leaves it empty). Facebook refuses less
+  // than 300, so a lower real mileage is typed as 300 and `note`, for the
+  // description, gives the real one. A new car without a mileage gets 300 too.
   function mileageToType(rawMileage, rawCondition) {
-    const NEW_CAR_DEFAULT = "300"; // change here if FB needs different
+    const FB_MINIMUM = 300;
     const text = String(rawMileage || "").trim();
     // The whole text must be one mileage, such as "54,233 miles" or "54k".
     const m = text.match(
@@ -472,15 +473,18 @@
     );
     if (m) {
       const miles = parseFloat(m[1].replace(/,/g, "")) * (m[2] ? 1000 : 1);
-      return String(Math.round(miles));
+      if (miles < FB_MINIMUM) {
+        return { typed: String(FB_MINIMUM), note: `Actual miles: ${miles}` };
+      }
+      return { typed: String(Math.round(miles)), note: "" };
     }
     // A number we can't read for sure, such as "12,345 km", is left to the user.
-    if (/\d/.test(text)) return "";
+    if (/\d/.test(text)) return { typed: "", note: "" };
     // "Like New" and "Certified" are used cars.
     const isNew = /^(brand[- ])?new( (car|vehicle))?$/i.test(
       String(rawCondition || "").trim()
     );
-    return isNew ? NEW_CAR_DEFAULT : "";
+    return { typed: isNew ? String(FB_MINIMUM) : "", note: "" };
   }
 
   // ---------- TEMP DIAGNOSTIC: dump remaining form labels (remove later) ----------
@@ -814,7 +818,10 @@
     }
 
     // Mileage – text input
-    const mileageVal = mileageToType(listing.Mileage, listing.Condition);
+    const { typed: mileageVal, note: mileageNote } = mileageToType(
+      listing.Mileage,
+      listing.Condition
+    );
     if (!mileageVal) {
       LOG("No mileage, leaving it empty");
     } else {
@@ -867,15 +874,16 @@
     }
 
     // Description – textarea or contenteditable
-    if (listing.Description) {
+    const description = [listing.Description, mileageNote].filter(Boolean).join("\n\n");
+    if (description) {
       await sleep(300);
       const desc = findDescriptionEditable(document);
       LOG("Description field:", desc);
       if (desc && desc.el) {
         if (desc.isContentEditable) {
-          await typeContentEditable(desc.el, String(listing.Description));
+          await typeContentEditable(desc.el, description);
         } else {
-          await typeIntoInput(desc.el, String(listing.Description));
+          await typeIntoInput(desc.el, description);
         }
       }
     }
