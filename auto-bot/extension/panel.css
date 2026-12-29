@@ -730,3 +730,12 @@ main::-webkit-scrollbar-thumb { background: var(--border-input); border-radius: 
   align-items: center;
   gap: 8px;
 }
+
+/* ── PULL THIS CAR ── */
+.pull-bar { margin-bottom: 12px; }
+.pull-message {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--accent);
+}

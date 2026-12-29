@@ -164,6 +164,7 @@ chrome.storage.local.get('mf_token', ({ mf_token }) => {
 
 function init() {
   $("#scrapeBtn").addEventListener("click", scrapeCurrentPage);
+  $("#pullCarBtn").addEventListener("click", pullCurrentCar);
   $("#backToList").addEventListener("click", () => switchView("list"));
   $("#btnSendFacebook").addEventListener("click", sendToFacebookFromDetail);
   $("#btnDownloadSelected").addEventListener("click", onDownloadSelectedClick);
@@ -204,6 +205,47 @@ async function scrapeCurrentPage() {
   } catch (err) {
     console.error("Scrape failed:", err);
     alert("Could not scrape this page.");
+  }
+}
+
+/* ========== PULL THE CAR ON THE CURRENT PAGE ========== */
+
+function showPullMessage(text) {
+  $("#pullMessage").textContent = text;
+  $("#pullMessage").hidden = !text;
+}
+
+// Opens the vehicle page in the current tab in the same detail view as a list card.
+async function pullCurrentCar() {
+  const btn = $("#pullCarBtn");
+  showPullMessage("");
+  btn.disabled = true;
+  try {
+    // Only the tab the user is looking at: another tab would be the wrong car.
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (!/^https?:/i.test(tab?.url || "")) {
+      showPullMessage("Open a car's page on a dealer website, then click Pull this car.");
+      return;
+    }
+    const [inj] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: readVehicleOnPage,
+    });
+    const { car, problem } = inj?.result || {};
+    if (car) {
+      // Already pulling this page: a second click must not pay for it twice.
+      if (state.detail?.loading && state.detail.url === car.detailUrl) switchView("detail");
+      else openDetailFor(car);
+    } else if (problem === "many") {
+      showPullMessage("This page shows more than one car. Open the page of the car you want, or click Scrape this page to list them all.");
+    } else {
+      showPullMessage("This doesn't look like a car's page. Open the page of one car, then click Pull this car.");
+    }
+  } catch (err) {
+    console.error("Pull failed:", err);
+    showPullMessage("Could not read this page. Reload it and try again.");
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -260,6 +302,7 @@ function renderList() {
 
 function switchView(name) {
   state.activeView = name;
+  showPullMessage("");
   $("#view-list").classList.toggle("active", name === "list");
   $("#view-detail").classList.toggle("active", name === "detail");
 }
@@ -278,7 +321,7 @@ function renderDetail() {
     return;
   }
   if (state.detail.apiError) {
-    loading.innerHTML = `<span style="color:#ef4444;">⚠ API Error: ${state.detail.apiError}<br><br>Make sure the AutoBot launcher app is open and the server is running (green dot).<br>Then click the vehicle card again.</span>`;
+    loading.innerHTML = `<span style="color:#ef4444;">⚠ API Error: ${state.detail.apiError}<br><br>Make sure the AutoBot launcher app is open and the server is running (green dot).<br>Then click ${state.detail.base.pageTitle !== undefined ? "Pull this car" : "the vehicle card"} again.</span>`;
     loading.hidden = false;
     content.hidden = true;
     return;
@@ -288,14 +331,19 @@ function renderDetail() {
   loading.hidden = true;
   content.hidden = false;
 
+  // year, make, model and pageTitle exist only on a car pulled from its own page
+  const year  = fields.Year  || base.year  || "";
+  const make  = fields.Make  || base.make  || "";
+  const model = fields.Model || base.model || "";
   const fallbackTitle =
     base.title ||
-    `${fields.Year || ""} ${fields.Make || ""} ${fields.Model || ""}`.trim();
+    (!(year && make && model) && base.pageTitle) ||
+    `${year} ${make} ${model}`.trim();
 
   $("#field-title").value       = fields.Title || fallbackTitle || "";
-  $("#field-year").value        = fields.Year || "";
-  $("#field-make").value        = fields.Make || "";
-  $("#field-model").value       = fields.Model || "";
+  $("#field-year").value        = year;
+  $("#field-make").value        = make;
+  $("#field-model").value       = model;
   $("#field-price").value       = fields.Price || base.price || "";
   $("#field-mileage").value     = fields.Mileage || base.mileage || "";
   $("#field-vin").value         = fields.VIN || base.vin || "";
@@ -365,7 +413,7 @@ function openDetailFor(vehicle) {
     alert("No detail link for this vehicle.");
     return;
   }
-  state.detail = {
+  const detail = {
     base: vehicle,
     fields: {},
     images: [],
@@ -374,18 +422,22 @@ function openDetailFor(vehicle) {
     loading: true,
     apiError: null,
   };
+  state.detail = detail;
   switchView("detail");
   renderDetail();
   // Fire and forget: shows "N scrubs left" before the user reaches for the
   // toggle, so a batch isn't started blind.
   refreshUsageStatus();
   chrome.runtime.sendMessage(
-    { type: "FETCH_DETAIL_VIA_API", detailUrl: vehicle.detailUrl },
+    { type: "FETCH_DETAIL_VIA_API", detailUrl: vehicle.detailUrl, vin: vehicle.pageVin || undefined },
     (resp) => {
       if (resp && resp.authExpired) {
+        if (state.detail === detail) state.detail = null; // so it can be pulled again after signing in
         expireSession();
         return;
       }
+      // Another car was opened meanwhile: this answer must not land in it.
+      if (state.detail !== detail) return;
       if (!resp || !resp.ok) {
         const errMsg = (resp && resp.error) ? resp.error : "Could not reach the local API server.";
         console.error("AI detail fetch failed:", resp);
@@ -1282,4 +1334,148 @@ function scrapeVehiclesOnPage() {
     }
   }
   return dedup;
+}
+
+/* ========== IN-PAGE READER: ONE CAR ========== */
+
+// Runs inside the dealer page, so it must not use anything outside itself.
+// Returns { car } for a single vehicle's page, else { problem: "many" | "none" }.
+// The server's answer always comes first. This only fills what it leaves blank,
+// so anything that might belong to another car is left null.
+function readVehicleOnPage() {
+  const TITLE_RE = /\b((?:19|20)\d{2})\s+([A-Z][A-Za-z\-]+)\s+([A-Za-z0-9\-]+)/;
+  const VIN_RE   = /\b[A-HJ-NPR-Z0-9]{13}\d{4}\b/g;
+  const flat     = (s) => String(s || "").replace(/\s+/g, " ").trim();
+  const unique   = (list) => [...new Set(list)];
+  const single   = (list) => (unique(list).length === 1 ? list[0] : null); // several answers: unsure
+  const vinsIn   = (s) => unique(String(s || "").match(VIN_RE) || []);
+  const titleKey = (s) => flat(s).match(TITLE_RE)?.slice(1, 4).join(" ").toLowerCase();
+  const nameOf   = (v) => flat(v && typeof v === "object" ? v.name : v) || null;
+  const yearOf   = (d) => String(d.vehicleModelDate || d.modelDate || "").match(/(?:19|20)\d{2}/)?.[0];
+
+  const text      = flat(document.body?.innerText);
+  const pageVins  = vinsIn(text);
+  const headingEl = Array.from(document.querySelectorAll("h1")).find((h) => TITLE_RE.test(flat(h.innerText)));
+  const heading   = headingEl ? flat(headingEl.innerText) : null;
+  const title     = heading || (TITLE_RE.test(document.title) ? flat(document.title) : null);
+
+  // ── Signs of other cars: links to them, and headings or short lines naming one ──
+  const linksCar = (a) =>
+    a.pathname + a.search !== location.pathname + location.search &&
+    (TITLE_RE.test(a.textContent || "") || /(view|see)\s*(details|vehicle)/i.test(a.textContent || ""));
+  const namesOtherCar = (el) => {
+    const t = flat(el.textContent);
+    return t.length < 70 && /^(?:(?:new|used|certified|pre-owned|cpo)\s+)*(?:19|20)\d{2}\s/i.test(t) && TITLE_RE.test(t) &&
+      titleKey(t) !== titleKey(title) && !/safety|award|iihs|nhtsa|pick|best|winner/i.test(t);
+  };
+  const carLinks  = Array.from(document.querySelectorAll("a[href]")).filter(linksCar);
+  const carNames  = Array.from(document.querySelectorAll("h2,h3,h4,h5,h6,div,span,p,strong")).filter((el) => !el.children.length && namesOtherCar(el));
+  const otherCars = unique(carLinks.map((a) => a.href)).length;
+  const signs     = [...carLinks, ...carNames];
+  const alone     = !signs.length && pageVins.length < 2 &&
+    !/\b(?:similar|related|recommended|comparable|other) (?:vehicles|cars|inventory|listings)\b|\brecently viewed\b|\byou (?:may|might) also\b|\balso (?:viewed|liked)\b/i.test(text);
+
+  const notOneCar = () => ({ problem: pageVins.length > 1 || otherCars > 1 ? "many" : "none" });
+  if (!title || /\b(reviews?|vs|versus|comparison|compared|news|guide)\b/i.test(title)) return notOneCar();
+
+  // Is this text on the page outside every other car's card? Inside a card, that car's
+  // link or name is in a box around it, below the box that also holds this page's heading.
+  // For a VIN, a box holding two or more other cars is a page section, not a card.
+  const carsIn = (el) => {
+    const count = (list, id) => unique(list.filter((s) => el.contains(s)).map(id)).length;
+    return Math.max(count(carLinks, (a) => a.href), count(carNames, (n) => titleKey(n.textContent)));
+  };
+  const isOwn = (pattern, isVin) => {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const start = walker.currentNode.parentElement;
+      if (!pattern.test(walker.currentNode.nodeValue) || /^(SCRIPT|STYLE)$/.test(start.tagName)) continue;
+      let inCard = false;
+      for (let el = start; el && el !== document.body && !(headingEl && el.contains(headingEl)); el = el.parentElement) {
+        const cars = carsIn(el);
+        if (cars) { inCard = !isVin || cars === 1; break; }
+      }
+      if (!inCard) return true;
+    }
+    return false;
+  };
+
+  // ── Structured data (JSON-LD), used only when it is about this car ──
+  const described = [];
+  const collect = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) { node.forEach(collect); return; }
+    const vin = vinsIn(String(node.vehicleIdentificationNumber || node.vin || "").toUpperCase())[0] || null;
+    if (vin || [].concat(node["@type"]).some((t) => /^(Vehicle|Car)$/.test(t))) described.push({ vin, node });
+    Object.values(node).forEach(collect);
+  };
+  for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+    try { collect(JSON.parse(script.textContent)); } catch { /* broken data on the page */ }
+  }
+  const matchesTitle = (d) => {
+    const parts = [yearOf(d), nameOf(d.brand) || nameOf(d.manufacturer), nameOf(d.model)?.split(" ")[0]].filter(Boolean);
+    const all = parts.length > 1 && parts.every((p) => title.toLowerCase().includes(p.toLowerCase()));
+    return all || (!!titleKey(d.name) && titleKey(d.name) === titleKey(title));
+  };
+
+  // ── Which car is this page about? ──
+  const ownVins  = pageVins.filter((v) => isOwn(new RegExp(v), true));
+  const urlVin   = single(vinsIn(location.href.replace(/%[0-9a-f]{2}|_/gi, " ").toUpperCase()));
+  const dataVin  = single(described.filter((d) => d.vin && matchesTitle(d.node)).map((d) => d.vin));
+  const isList   = otherCars > 0 && /\b(for sale|inventory|cars|trucks|suvs|vehicles|results)\b/i.test(title);
+  // "Stock: A12", or "Stock" alone in its box. Not "search by VIN or stock number".
+  const hasLabel = isOwn(/^\s*(?:vin|stock)\b[^a-z]*(?:(?:no|number)\b[^a-z]*)?$|\b(?:vin|stock)\s*(?:#|no\.?|number)?\s*[:#]\s*\S/i);
+
+  let vin = null;
+  // The address alone is not enough: the car may be sold, or the page blocked.
+  if (urlVin && (pageVins.includes(urlVin) || described.some((d) => d.vin === urlVin) || (heading && (!isList || hasLabel)))) vin = urlVin;
+  else if (ownVins.length === 1) vin = ownVins[0];
+  else if (dataVin && (ownVins.includes(dataVin) || !isList)) vin = dataVin;
+  else if (!heading || isList || !hasLabel) return notOneCar();
+
+  const data = described.find((d) => (vin && d.vin === vin) || (!d.vin && matchesTitle(d.node)))?.node || {};
+  const offers = unique([].concat(data.offers || []).flatMap((o) => o?.offers || o)
+    .map((o) => Number(String(o?.price ?? "").replace(/[$,]/g, ""))).filter((n) => n > 0));
+  const dataPrice = offers.length === 1 && offers[0] >= 1000 ? "$" + offers[0].toLocaleString("en-US") : null;
+  const odometer = data.mileageFromOdometer;
+  const isKm = /km/i.test(typeof odometer === "object" ? `${odometer?.unitCode} ${odometer?.unitText} ${odometer?.value}` : odometer);
+  const dataMiles = isKm ? null : String((odometer && typeof odometer === "object" ? odometer.value : odometer) ?? "").match(/\d[\d,]*/)?.[0];
+
+  // ── Visible price and mileage: only when no other car is on the page ──
+  let ourPrice = null, plainPrice = null, pageMiles = null;
+  if (alone) {
+    const own = heading ? text.slice(Math.max(0, text.indexOf(heading)) + heading.length) : text;
+    const pricesAfter = (label) => [...own.matchAll(new RegExp(
+      label + "\\s*:?\\s*(\\$\\s?\\d{1,3}(?:,\\d{3})+)(?![\\d,])(?!\\s*(?:below|under|off|less|savings?|discount))", "gi"
+    ))].map((m) => m[1].replace(/\s/g, ""));
+    const ours = pricesAfter("\\b(?:our|internet|sale|special|best|final|selling|web|e-?)\\s*price");
+    ourPrice = single(ours);
+    if (!ours.length) {
+      plainPrice = single(pricesAfter("(?<!(?:list|retail|original|regular|sticker|msrp|was|market|average|great|good|fair|high)[\\s-]*)\\bprice"));
+    }
+    const digits = (m) => m[1].replace(/,/g, "");
+    const labelled = [...own.matchAll(
+      /(?<!(?:gas|fuel|(?<!\d\s*)(?:city|highway)|average|warranty|est\.?|estimated)\s*)\b(?:mileage|odometer)\s*:?\s*(\d[\d,]*)(?![\d,.])(?!\s*(?:km|kilomet|\/|mpg|city|hwy|highway))/gi
+    )].map(digits);
+    const nearby = [...(heading ? own.slice(0, 300) : "").matchAll(/(?<![\d,.\/])(\d[\d,]*)\s*(?:miles|mi)\b/gi)].filter((m) => {
+      const around = own.slice(Math.max(0, m.index - 30), m.index + m[0].length + 40);
+      return !/warrant|bumper|powertrain|range|electric|epa|charge|battery|away|from|within|radius|up to|per |every|free|service|\bor\b|\//i.test(around);
+    }).map(digits);
+    pageMiles = labelled.length ? single(labelled) : single(nearby);
+  }
+  const miles = String(dataMiles || pageMiles || "").replace(/,/g, "");
+
+  return {
+    car: {
+      detailUrl: location.href,
+      pageVin: vin,
+      vin,
+      pageTitle: heading || nameOf(data),
+      year: yearOf(data) || title.match(TITLE_RE)[1],
+      make: nameOf(data.brand) || nameOf(data.manufacturer),
+      model: nameOf(data.model),
+      price: ourPrice || dataPrice || plainPrice,
+      mileage: miles ? Number(miles).toLocaleString("en-US") : null,
+    },
+  };
 }

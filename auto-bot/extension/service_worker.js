@@ -79,7 +79,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     console.log("[sw] FETCH_DETAIL_VIA_API received. URL:", msg.detailUrl);
     (async () => {
       try {
-        const data = await fetchDetailDataViaApi(msg.detailUrl);
+        const data = await fetchDetailDataViaApi(msg.detailUrl, msg.vin);
         console.log("[sw] FETCH_DETAIL_VIA_API success. Fields keys:", Object.keys(data.fields || {}));
         sendResponse({ ok: true, ...data });
       } catch (err) {
@@ -116,7 +116,9 @@ function throwIfSignedOut(resp) {
   throw err;
 }
 
-async function fetchDetailDataViaApi(detailUrl) {
+// `vin` is sent only for a car pulled from its own page, so the server picks
+// that car and not a "similar vehicle" on the same page.
+async function fetchDetailDataViaApi(detailUrl, vin) {
   // Verify the server is reachable
   console.log("[sw] Pinging health check:", API_HEALTH);
   try {
@@ -140,7 +142,7 @@ async function fetchDetailDataViaApi(detailUrl) {
     const scrapeResp = await fetch(API_SCRAPE, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaders },
-      body: JSON.stringify({ url: detailUrl }),
+      body: JSON.stringify({ url: detailUrl, vin }),
       signal: AbortSignal.timeout(90000),
     });
 

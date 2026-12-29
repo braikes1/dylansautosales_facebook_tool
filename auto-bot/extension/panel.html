@@ -81,11 +81,16 @@
       </section>
 
       <main id="scraper-main" hidden>
+        <div class="pull-bar">
+          <button id="pullCarBtn" class="primary wide" type="button">Pull this car</button>
+          <p id="pullMessage" class="pull-message" role="alert" hidden></p>
+        </div>
+
         <!-- RESULTS LIST -->
         <section id="view-list" class="view active">
           <div id="listEmpty" class="empty-state">
             <div class="empty-icon">🚗</div>
-            <p>Click <strong>Scrape this page</strong> to detect vehicles.</p>
+            <p>On an inventory page, click <strong>Scrape this page</strong>.<br />On one car's page, click <strong>Pull this car</strong>.</p>
           </div>
           <div id="listGrid" class="card-grid"></div>
         </section>
