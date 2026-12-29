@@ -219,7 +219,12 @@ async function fetchDetailDataViaApi(detailUrl, vin) {
 
         console.log("[sw] /fb/extract_html response status:", resp.status);
         throwIfSignedOut(resp);
-        const fields = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(`/fb/extract_html returned HTTP ${resp.status}`);
+        const fields = await resp.json();
+        // The server answers 200 with this text when it could not read the page.
+        if (/^\(AI field extraction failed/.test(fields.Description || "")) {
+          throw new Error(fields.Description);
+        }
         console.log("[sw] /fb/extract_html fields received:", fields);
         const aiImages = Array.isArray(fields.images) ? fields.images : [];
 

@@ -314,6 +314,9 @@ function switchView(name) {
   $("#view-detail").classList.toggle("active", name === "detail");
 }
 
+// The spinner from panel.html. A failed pull writes its message over it.
+const DETAIL_SPINNER = $("#detailLoading").innerHTML;
+
 function renderDetail() {
   const loading = $("#detailLoading");
   const content = $("#detailContent");
@@ -323,6 +326,7 @@ function renderDetail() {
     return;
   }
   if (state.detail.loading) {
+    loading.innerHTML = DETAIL_SPINNER;
     loading.hidden = false;
     content.hidden = true;
     return;

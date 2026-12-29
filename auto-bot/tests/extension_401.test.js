@@ -20,7 +20,7 @@ function fakeFetch(status, bodies = {}) {
     calls.push(pathname);
     const code = status[pathname] ?? 200;
     const body = code === 401 ? { detail: 'Invalid or expired token.' } : bodies[pathname] ?? {};
-    return { ok: code === 200, status: code, json: async () => body };
+    return { ok: code === 200, status: code, json: async () => { if (body instanceof Error) throw body; return body; } };
   };
   return { fetch, calls };
 }
@@ -74,6 +74,19 @@ test('pull: another scrape_url failure still falls back, and is not a sign-out',
   const { reply } = await pull({ '/fb/scrape_url': 502 }, { '/fb/extract_html': { Make: 'Honda' } });
   assert.equal(reply.ok, true);
   assert.equal(reply.fields.Make, 'Honda');
+});
+
+test('pull: when the fallback fails too, it is an error, and the hidden tab is closed', async () => {
+  for (const [status, answer] of [
+    [500, { detail: 'boom' }],
+    [200, new SyntaxError('not JSON')],
+    [200, { Make: '', Description: '(AI field extraction failed: timeout)' }],
+  ]) {
+    const { reply, tabs } = await pull({ '/fb/scrape_url': 502, '/fb/extract_html': status }, { '/fb/extract_html': answer });
+    assert.equal(reply.ok, false);
+    assert.equal(reply.authExpired, false);
+    assert.deepEqual(tabs, { opened: 1, closed: 1 });
+  }
 });
 
 test('pull: an unreachable server is an error, not a sign-out', async () => {

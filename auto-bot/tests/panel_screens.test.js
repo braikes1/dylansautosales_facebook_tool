@@ -21,7 +21,7 @@ const BROWSER = [
 // Runs in the panel, before panel.js.
 function stubs() {
   window.found = null; // what the dealer page holds
-  window.reply = null; // what the server answers
+  window.reply = null; // what the server answers, null while it is still working
   const saved = { mf_token: 't' };
   window.chrome = {
     storage: { local: {
@@ -29,7 +29,7 @@ function stubs() {
       set: async (values) => Object.assign(saved, values),
       remove: async (key) => delete saved[key],
     } },
-    runtime: { sendMessage: (message, done) => done(window.reply) },
+    runtime: { sendMessage: (message, done) => window.reply && done(window.reply) },
     tabs: { query: async () => [{ id: 1, url: 'https://dealer.example/car' }] },
     scripting: { executeScript: async () => [{ result: window.found }] },
   };
@@ -47,7 +47,7 @@ async function visitScreens() {
   const look = async (screen) => {
     await wait();
     const visible = [...document.querySelectorAll('[id]')].filter((el) => el.getClientRects().length).map((el) => el.id);
-    seen[screen] = { visible, text: document.body.innerText };
+    seen[screen] = { visible, text: document.body.innerText, spinner: !!document.querySelector('#detailLoading .spinner')?.getClientRects().length };
   };
   const pull = async (found, reply) => {
     Object.assign(window, { found, reply });
@@ -63,6 +63,9 @@ async function visitScreens() {
   await look('not a car');
   await pull({ car }, { ok: false, error: 'server down' });
   await look('failed pull');
+  await pull({ car }, null);
+  await look('retry');
+  car.detailUrl += '2'; // the retry is still loading, so go on with another car
   await pull({ car }, { ok: true, fields: { Year: '2019', Make: 'Honda', Model: 'Accord' }, images: [] });
   await look('car');
   $('backToList').click();
@@ -100,7 +103,7 @@ function screens() {
 test('no screen shows the scrape button, the list or a way back to it', { skip: BROWSER ? false : 'Chrome or Edge not found' }, () => {
   const seen = screens();
   const expected = {
-    start: 'view-start', 'several cars': 'view-start', 'not a car': 'view-start', 'failed pull': 'view-detail', car: 'view-detail',
+    start: 'view-start', 'several cars': 'view-start', 'not a car': 'view-start', 'failed pull': 'view-detail', retry: 'view-detail', car: 'view-detail',
     'after the hidden back button': 'view-start', 'after asking for the list': 'view-start',
     'signed out': 'view-login', 'signed in again': 'view-start',
   };
@@ -117,6 +120,10 @@ test('no screen shows the scrape button, the list or a way back to it', { skip: 
   assert.match(seen['several cars'].text, /more than one car/);
   assert.match(seen['failed pull'].text, /This car could not be pulled\.\s+Check your internet connection, then click Pull this car to try again\./);
   assert.doesNotMatch(seen['failed pull'].text, /launcher|autobot|server|API/i);
+  assert.equal(seen['failed pull'].spinner, false);
+  assert.equal(seen.retry.spinner, true, 'a retry shows the spinner');
+  assert.match(seen.retry.text, /Extracting vehicle data/);
+  assert.doesNotMatch(seen.retry.text, /could not be pulled/);
 });
 
 test('nothing in the extension mentions the launcher app', () => {
