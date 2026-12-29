@@ -29,9 +29,10 @@ from fastapi import HTTPException
 
 UTC = timezone.utc
 
-# One value, not blank. No commas: Visor reads them as a list, and a blank make
-# would search every make.
-NAME_PATTERN = r"^[^,\x00-\x1f]*[^,\s][^,\x00-\x1f]*$"
+# One value, not blank. No commas: Visor reads them as a list. Any make is asked
+# for by leaving make out, never by a blank one, so an empty form field is
+# refused instead of becoming a wider paid search.
+NAME_PATTERN = r"^[^,\x00-\x1f]*[^,\s\x00-\x1f][^,\x00-\x1f]*$"
 NAME_MAX_LENGTH = 60
 
 VISOR_BASE = "https://api.visor.vin/v1"
@@ -256,8 +257,8 @@ def _web_url(value: Any) -> Optional[str]:
 
 # ── search ───────────────────────────────────────────────────────────────────
 
-def search(user: str, *, make: str, near: Dict[str, Any], radius: int, page: int,
-           model: Optional[str] = None, trim: Optional[str] = None,
+def search(user: str, *, near: Dict[str, Any], radius: int, page: int,
+           make: Optional[str] = None, model: Optional[str] = None, trim: Optional[str] = None,
            year: Optional[int] = None, sort: str = DEFAULT_SORT,
            min_price: Optional[int] = None, max_price: Optional[int] = None,
            min_miles: Optional[int] = None, max_miles: Optional[int] = None,
@@ -265,18 +266,19 @@ def search(user: str, *, make: str, near: Dict[str, Any], radius: int, page: int
            condition: Optional[str] = None, drivetrain: Optional[str] = None) -> Dict[str, Any]:
     """
     One page of active listings. $0.002: no `include`, so no rebates here.
-    No sort or filter here changes that price.
+    No sort or filter here changes that price, and neither does leaving out make,
+    which searches every make. main.py refuses a model or trim without a make.
     `near` is Visor's search origin: postal_code, or latitude and longitude.
     """
-    params: Dict[str, Any] = {
-        "make": make.strip(),
+    params: Dict[str, Any] = {} if make is None else {"make": make.strip()}
+    params.update({
         **near,
         "radius": radius,
         "sort": SORTS[sort],
         "limit": PAGE_SIZE,
         "offset": (page - 1) * PAGE_SIZE,
         "fields": SEARCH_FIELDS,
-    }
+    })
     if model:
         params["model"] = model.strip()
     if trim:

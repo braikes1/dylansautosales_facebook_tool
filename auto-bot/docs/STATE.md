@@ -22,6 +22,9 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 $0.002 call. Values and what each filter leaves out: `docs/ENDPOINT_CONTRACT.md` section 6. Names checked against
 Visor's OpenAPI spec on 2026-12-29. Not yet run against the real Visor API.
 
+SOURCE-ANY (2026-12-29, same branch): `make` is optional, so filters alone work. Blank is still a 422, and so is a
+`model` or `trim` without a `make`. A location is still required. Same $0.002, and with a make the request to Visor is unchanged.
+
 ## State tax rules data (TAX-50-RULES, 2026-12-26): branch `tax-50-rules`, not merged
 
 `api/data/state_tax_rules.json` holds car tax rules for the 50 states and DC, in effect January 1, 2027. Nothing in the

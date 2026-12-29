@@ -213,6 +213,10 @@ class TestSearch:
         assert kwargs["allow_redirects"] is False
         assert kwargs["timeout"]
 
+    def test_spaces_around_the_make_are_dropped(self):
+        _, get = _call("/source/search?make=%20land%20rover%20&zip=33331", _answer(_search_body()))
+        assert get.call_args.kwargs["params"]["make"] == "land rover"
+
     def test_response_shape(self):
         resp, _ = _call(SEARCH, _answer(_search_body(next_offset=100, total=120)))
         assert resp.status_code == 200
@@ -248,9 +252,14 @@ class TestSearch:
         assert resp.json()["next_page"] is None
 
     @pytest.mark.parametrize("query", [
-        "zip=33331",                                  # no make
         "make=toyota",                                # no ZIP
-        "make=%20&zip=33331",                         # blank make would match all
+        "make=&zip=33331",                            # blank is not "any make"
+        "make&zip=33331",
+        "make=%20&zip=33331",
+        *[f"make=%{x}&zip=33331" for x in ("09", "0A", "1C", "1D", "1E", "1F")],
+        "make=%1C&model=Camry&zip=33331",
+        f"make={'x' * 61}&zip=33331",
+        "make=toyota&make=&zip=33331",                # the last one is used
         "make=toyota,honda&zip=33331",
         "make=toyota&model=&zip=33331",
         "make=toyota&zip=3333",
@@ -360,6 +369,63 @@ class TestSortAndFilters:
         error = resp.json()["detail"][0]
         assert error["loc"] == ["query", f"min_{name}"]
         assert error["msg"] == f"min_{name} cannot be more than max_{name}"
+
+
+# ── search: any make ─────────────────────────────────────────────────────────
+
+class TestAnyMake:
+
+    def _sent(self, query):
+        resp, get = _call(f"/source/search?{query}", _answer(_search_body()))
+        assert resp.status_code == 200, resp.text
+        get.assert_called_once()
+        assert get.call_args.args == ("https://api.visor.vin/v1/listings",)
+        return get.call_args.kwargs["params"]
+
+    def test_only_the_make_is_missing(self):
+        assert list(self._sent("zip=33331").items()) == TODAY[1:]  # order too
+
+    def test_filters_alone(self):
+        assert self._sent("zip=33331&max_miles=20000&min_price=18000&max_price=25000") == {
+            **dict(TODAY[1:]), "max_mileage": 20000, "min_price": 18000, "max_price": 25000}
+
+    def test_every_filter_and_load_more(self):
+        with_make = self._sent("make=toyota&zip=33331&page=2" + ALL_FILTERS)
+        without = self._sent("zip=33331&page=2" + ALL_FILTERS)
+        assert with_make == {"make": "toyota", **without}
+        assert without["offset"] == 100
+
+    def test_year_alone(self):
+        assert self._sent("zip=33331&year=2024") == {**dict(TODAY[1:]), "year": 2024}
+
+    def test_city_search(self):
+        params = self._sent("city=Miami&state=FL")
+        assert "make" not in params and "postal_code" not in params
+        assert "latitude" in params and "longitude" in params
+
+    @pytest.mark.parametrize("extra", ["model=Camry", "trim=SE", "model=Camry&trim=SE",
+                                       "model=Camry&year=2026&max_price=25000"])
+    def test_model_or_trim_needs_a_make(self, monkeypatch, extra):
+        monkeypatch.setenv("SOURCE_USER_DAILY_LIMIT", "1")
+        resp, get = _call(f"/source/search?zip=33331&{extra}")
+        assert resp.status_code == 422
+        assert [e["loc"] for e in resp.json()["detail"]] == [["query", "make"]]
+        get.assert_not_called()
+        assert _call(SEARCH, _answer(_search_body()))[0].status_code == 200  # not counted
+
+    @pytest.mark.parametrize("query", ["max_price=25000", "year=2024", "city=Miami", "state=FL"])
+    def test_location_is_still_required(self, query):
+        resp, get = _call(f"/source/search?{query}")
+        assert resp.status_code == 422
+        get.assert_not_called()
+
+    def test_still_needs_a_paid_plan_and_counts_as_one_search(self, monkeypatch):
+        monkeypatch.setenv("SOURCE_USER_DAILY_LIMIT", "1")
+        resp, get = _call("/source/search?zip=33331", tier="no_tier")
+        assert resp.status_code == 403
+        get.assert_not_called()
+        self._sent("zip=33331")
+        assert _call("/source/search?zip=33331")[0].status_code == 429
 
 
 # ── one car ──────────────────────────────────────────────────────────────────

@@ -1965,7 +1965,7 @@ def _source_check_range(name: str, low: Optional[int], high: Optional[int]) -> N
 @app.get("/source/search")
 def source_search(
     response: Response,
-    make: str = Query(max_length=60, pattern=_SOURCE_NAME_RE),
+    make: Optional[str] = Query(default=None, max_length=60, pattern=_SOURCE_NAME_RE),
     zip: Optional[str] = Query(default=None, pattern=_SOURCE_ZIP_RE),
     city: Optional[str] = Query(default=None, min_length=1, max_length=60),
     state: Optional[str] = Query(default=None, pattern=_SOURCE_STATE_RE),
@@ -1987,9 +1987,13 @@ def source_search(
 ):
     """
     One page of cars for sale around a ZIP or a city and state, nearest first
-    unless `sort` says otherwise. Paid plans only. One paid Visor call. Never
-    fetches rebates. The next page needs the same query with the next `page`.
+    unless `sort` says otherwise. Without `make`, every make. Paid plans only. One
+    paid Visor call. Never fetches rebates. The next page needs the same query
+    with the next `page`.
     """
+    if (model or trim) and not make:
+        raise RequestValidationError([
+            {"type": "missing", "loc": ("query", "make"), "msg": "Field required", "input": None}])
     _source_check_location(zip, city, state)
     _source_check_range("price", min_price, max_price)
     _source_check_range("miles", min_miles, max_miles)

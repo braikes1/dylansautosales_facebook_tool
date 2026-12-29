@@ -531,10 +531,10 @@ memory for 24 hours. Responses are sent with `Cache-Control: no-store`.
 
 | Query | Required | Rule |
 | - | - | - |
-| `make` | yes | one value, no commas, up to 60 characters |
+| `make` | no | one value, no commas, up to 60 characters. Leave it out to search every make; blank is a 422 |
 | `zip` | this, or `city` and `state` | 5 digits |
 | `city`, `state` | these, or `zip` | city up to 60 characters; 2-letter state. Sending both ways is a 422 |
-| `model`, `trim` | no | same rule as `make`; leave out rather than sending blank. Hybrids can be separate models |
+| `model`, `trim` | no | need `make`, or it is a 422. Same rule as `make`; leave out rather than sending blank. Hybrids can be separate models |
 | `year` | no | 1900 to 2100 |
 | `radius` | no | miles, 1 to 500, default 50 |
 | `page` | no | 1 to 5, default 1; 100 cars a page |
@@ -562,7 +562,12 @@ sent twice, the last one is used.
 
 - **Load more:** send the same query again with `page` set to `next_page`. The server remembers nothing, so
   leaving out a sort or filter changes the list. When the user changes one, start again at page 1.
-- **Cost:** no sort or filter changes the $0.002 price.
+- **Cost:** no sort or filter changes the $0.002 price, and neither does leaving out `make`.
+- **Any make:** leave `make` out, for example `?zip=33331&max_miles=20000&min_price=18000&max_price=25000`. `year`
+  works without it, and so does a location alone. A misspelled name is ignored, so `Make=toyota`, or `Model=Camry` with
+  no make, searches every make. These lists are long, so the 500-car limit matters more: narrow the filters or the radius.
+- **Only search when a user asks.** Visor's terms forbid systematic sweeps that copy its multi-state or
+  cross-category inventory (API Agreement 2026-12-26, section 6.3(i)). Never loop this over places or prices.
 - **Filters drop cars with unknown values.** `min_price` or `max_price` drops cars with no price, `min_miles` or
   `max_miles` cars with no mileage, and color, condition and drivetrain filters cars where that is unknown.
 - **Sorts drop nothing, but the end of a long list is out of reach.** Cars with no price, miles or discount come last
