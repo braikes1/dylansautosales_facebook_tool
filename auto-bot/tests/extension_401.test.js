@@ -140,7 +140,7 @@ function assertAtLogin({ byId, saved }) {
   assert.equal(byId('scraper-main').hidden, true);
   assert.equal(byId('loginError').hidden, false);
   assert.match(byId('loginError').textContent, /session has expired/);
-  assert.equal(byId('view-list').classList.contains('active'), true, 'signing in again lands on the list');
+  assert.equal(byId('view-start').classList.contains('active'), true, 'signing in again lands on the start screen');
 }
 
 function assertStillSignedIn({ byId, saved }) {

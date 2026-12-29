@@ -30,8 +30,12 @@ async function runWithConcurrencyLimit(items, limit, worker) {
 let state = {
   results: [],
   detail: null,
-  activeView: "list",
+  activeView: "start",
 };
+
+// "Scrape this page" and its list are hidden, not deleted: "Pull this car" is the
+// only way to pull. true shows them again.
+const SHOW_LIST = false;
 
 // ── AUTH GATE — runs before init() ────────────────────────────────────────────
 
@@ -49,7 +53,8 @@ function showAuthView(id) {
 function showScraper() {
   $$('.auth-view').forEach(v => v.classList.remove('active'));
   document.getElementById('scraper-main').hidden = false;
-  document.getElementById('scrapeBtn').hidden = false;
+  document.getElementById('scrapeBtn').hidden = !SHOW_LIST;
+  document.getElementById('backToList').hidden = !SHOW_LIST;
   document.getElementById('logoutBtn').hidden = false;
 }
 
@@ -134,7 +139,7 @@ function handleLogout() {
 }
 
 // The server answered 401: the saved token expired or is no longer valid.
-// Forget it and ask the user to sign in again. The scraped list is kept.
+// Forget it and ask the user to sign in again.
 async function expireSession() {
   await chrome.storage.local.remove('mf_token');
   switchView('list');
@@ -237,7 +242,7 @@ async function pullCurrentCar() {
       if (state.detail?.loading && state.detail.url === car.detailUrl) switchView("detail");
       else openDetailFor(car);
     } else if (problem === "many") {
-      showPullMessage("This page shows more than one car. Open the page of the car you want, or click Scrape this page to list them all.");
+      showPullMessage("This page shows more than one car. Open the page of the car you want, then click Pull this car.");
     } else {
       showPullMessage("This doesn't look like a car's page. Open the page of one car, then click Pull this car.");
     }
@@ -301,8 +306,10 @@ function renderList() {
 /* ========== DETAIL VIEW ========== */
 
 function switchView(name) {
+  if (name === "list" && !SHOW_LIST) name = "start";
   state.activeView = name;
   showPullMessage("");
+  $("#view-start").classList.toggle("active", name === "start");
   $("#view-list").classList.toggle("active", name === "list");
   $("#view-detail").classList.toggle("active", name === "detail");
 }
