@@ -133,6 +133,17 @@ function handleLogout() {
   showAuthView('view-login');
 }
 
+// The server answered 401: the saved token expired or is no longer valid.
+// Forget it and ask the user to sign in again. The scraped list is kept.
+async function expireSession() {
+  await chrome.storage.local.remove('mf_token');
+  switchView('list');
+  showAuthView('view-login');
+  const err = document.getElementById('loginError');
+  err.textContent = 'Your session has expired. Please sign in again.';
+  err.hidden = false;
+}
+
 // Wire up auth UI
 document.getElementById('loginBtn').addEventListener('click', handleLogin);
 document.getElementById('loginEmail').addEventListener('keydown', e => { if (e.key === 'Enter') handleLogin(); });
@@ -371,6 +382,10 @@ function openDetailFor(vehicle) {
   chrome.runtime.sendMessage(
     { type: "FETCH_DETAIL_VIA_API", detailUrl: vehicle.detailUrl },
     (resp) => {
+      if (resp && resp.authExpired) {
+        expireSession();
+        return;
+      }
       if (!resp || !resp.ok) {
         const errMsg = (resp && resp.error) ? resp.error : "Could not reach the local API server.";
         console.error("AI detail fetch failed:", resp);
@@ -479,6 +494,10 @@ async function buyPack(packId, btn) {
       headers: { "Content-Type": "application/json", ...(await authHeaders()) },
       body: JSON.stringify({ pack_id: packId }),
     });
+    if (resp.status === 401) {
+      await expireSession();
+      return;
+    }
     const data = await resp.json().catch(() => ({}));
 
     if (resp.ok && data.checkout_url) {
@@ -520,6 +539,10 @@ function applyUsageBlock(u) {
 async function refreshUsageStatus() {
   try {
     const resp = await fetch(`${API}/usage/status`, { headers: await authHeaders() });
+    if (resp.status === 401) {
+      await expireSession();
+      return;
+    }
     if (!resp.ok) return;
     const b = await resp.json();
     usageState = {
@@ -618,6 +641,10 @@ async function runScrubBatch(items) {
         }),
       });
 
+      if (resp.status === 401) {
+        blocked = { code: "signed_out" };
+        return;
+      }
       if (resp.status === 402) {
         const body = await resp.json().catch(() => ({}));
         blocked = (body && body.detail) || { code: "scrub_quota_exhausted" };
@@ -662,6 +689,11 @@ async function runScrubBatch(items) {
       }
     }
   });
+
+  if (blocked?.code === "signed_out") {
+    await expireSession();
+    return { scrubbed, failed, blocked };
+  }
 
   if (blocked) {
     renderScrubBlocked(blocked);

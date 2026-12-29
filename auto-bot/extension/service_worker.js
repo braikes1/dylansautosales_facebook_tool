@@ -79,7 +79,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true, ...data });
       } catch (err) {
         console.error("[sw] FETCH_DETAIL_VIA_API error:", err.message, err);
-        sendResponse({ ok: false, error: err.message || String(err) });
+        sendResponse({ ok: false, error: err.message || String(err), authExpired: err.authExpired === true });
       }
     })();
     return true;
@@ -101,6 +101,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   return false;
 });
+
+// A 401 means the login is no longer valid. Retrying or falling back can't help,
+// so it is reported to panel.js, which shows the login view.
+function throwIfSignedOut(resp) {
+  if (resp.status !== 401) return;
+  const err = new Error("Your session has expired. Please sign in again.");
+  err.authExpired = true;
+  throw err;
+}
 
 async function fetchDetailDataViaApi(detailUrl) {
   // Verify the server is reachable
@@ -130,6 +139,7 @@ async function fetchDetailDataViaApi(detailUrl) {
       signal: AbortSignal.timeout(90000),
     });
 
+    throwIfSignedOut(scrapeResp);
     if (!scrapeResp.ok) {
       throw new Error(`/fb/scrape_url returned HTTP ${scrapeResp.status}`);
     }
@@ -142,6 +152,7 @@ async function fetchDetailDataViaApi(detailUrl) {
     return { fields, images: scrapeImages, html: "" };
 
   } catch (scrapeErr) {
+    if (scrapeErr.authExpired) throw scrapeErr;
     // ── FALLBACK PATH: tab-scrape + /fb/extract_html ──────────────────────
     console.warn("[sw] /fb/scrape_url failed, falling back to /fb/extract_html. Reason:", scrapeErr.message);
   }
@@ -200,6 +211,7 @@ async function fetchDetailDataViaApi(detailUrl) {
         });
 
         console.log("[sw] /fb/extract_html response status:", resp.status);
+        throwIfSignedOut(resp);
         const fields = await resp.json().catch(() => ({}));
         console.log("[sw] /fb/extract_html fields received:", fields);
         const aiImages = Array.isArray(fields.images) ? fields.images : [];
