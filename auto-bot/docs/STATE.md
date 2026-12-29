@@ -15,6 +15,13 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier, in_house}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
+## Logins expire after 30 days (LOGIN-EXPIRY, 2026-12-28): branch `login-expiry`, not merged or deployed
+
+New tokens carry `exp`, 30 days after sign-in, and are not renewed. Tokens from before have none: they work until
+midnight Eastern at the start of January 11, 2027 (`_NO_EXPIRY_CUTOFF` in `api/main.py`), then get 401.
+Extension 1.0.1 goes back to the login view on any 401. The Web Store still has 1.0.0, which has no login at all.
+Extension tests: `node --test tests/extension_401.test.js`.
+
 ## State tax rules data (TAX-50-RULES, 2026-12-26): branch `tax-50-rules`, not merged
 
 `api/data/state_tax_rules.json` holds car tax rules for the 50 states and DC, in effect January 1, 2027. Nothing in the

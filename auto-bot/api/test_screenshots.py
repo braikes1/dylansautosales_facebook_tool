@@ -130,7 +130,7 @@ def db(monkeypatch):
 
 def _post(body, headers=None):
     if headers is None:
-        token = pyjwt.encode({"email": EMAIL, "tier": "no_tier"}, main._JWT_SECRET, algorithm="HS256")
+        token = pyjwt.encode({"email": EMAIL, "tier": "no_tier", "exp": 4102444800}, main._JWT_SECRET, algorithm="HS256")
         headers = {"Authorization": f"Bearer {token}"}
     return TestClient(main.app, raise_server_exceptions=False).post("/bugs", json=body, headers=headers)
 

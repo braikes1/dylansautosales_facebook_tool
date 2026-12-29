@@ -28,7 +28,7 @@ import jwt as pyjwt
 def _make_token(email: str, tier: str = "standard") -> str:
     """Issue a real JWT using the test secret."""
     return pyjwt.encode(
-        {"email": email, "tier": tier},
+        {"email": email, "tier": tier, "exp": 4102444800},
         os.environ["JWT_SECRET"],
         algorithm="HS256"
     )

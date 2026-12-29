@@ -22,14 +22,16 @@ FastAPI's default behavior applies except where the code overrides it:
 ## Auth header format
 
 Every protected endpoint uses the same convention, checked via `_require_jwt()`
-(`api/main.py:575-583`) or, for `/auth/verify`, equivalent inline logic (`api/main.py:553-560`):
+(`api/main.py`):
 
 ```
 Authorization: Bearer <jwt>
 ```
 
-The JWT is HS256-signed with `JWT_SECRET`, payload `{"email": ..., "tier": ...}`
-(`_issue_jwt`, `api/main.py:493-495`). Missing header, missing `Bearer ` prefix, bad signature,
+The JWT is HS256-signed with `JWT_SECRET`, payload `{"email": ..., "tier": ..., "exp": ...}`
+(`_issue_jwt`, `api/main.py`). It expires 30 days after sign-in and is never renewed: on a 401, send the user
+to sign in again. Older tokens have no `exp`; they work until midnight Eastern at the start of January 11, 2027,
+then get 401. Missing header, missing `Bearer ` prefix, bad signature,
 or expiry all collapse to the same **401** shape:
 
 ```json
@@ -156,15 +158,7 @@ def auth_verify(authorization: Optional[str] = Header(default=None)):
     - Returns { email, tier, in_house } if valid
     - Returns 401 if missing, invalid, or expired
     """
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing or malformed Authorization header.")
-
-    token = authorization.split(" ", 1)[1]
-    try:
-        payload = pyjwt.decode(token, _JWT_SECRET, algorithms=["HS256"])
-    except pyjwt.PyJWTError:
-        raise HTTPException(status_code=401, detail="Invalid or expired token.")
-
+    payload = _require_jwt(authorization)
     email = payload.get("email")
     result = supabase.table("users").select("email, tier, in_house").eq("email", email).execute()
     if not result.data:

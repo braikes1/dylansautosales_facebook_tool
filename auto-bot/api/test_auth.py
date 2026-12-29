@@ -9,6 +9,10 @@ os.environ.setdefault("SUPABASE_SERVICE_KEY", "fake-service-key")
 os.environ.setdefault("JWT_SECRET", "test-secret-for-unit-tests")
 os.environ.setdefault("OPENAI_API_KEY", "fake-openai-key")
 
+import time
+from datetime import datetime, timedelta, timezone
+
+import bcrypt
 import pytest
 from fastapi.testclient import TestClient
 from unittest.mock import patch, MagicMock
@@ -153,7 +157,7 @@ class TestLogin:
 class TestVerify:
 
     def _make_token(self, email: str, tier: str, secret: str = "test-secret-for-unit-tests") -> str:
-        return pyjwt.encode({"email": email, "tier": tier}, secret, algorithm="HS256")
+        return pyjwt.encode({"email": email, "tier": tier, "exp": 4102444800}, secret, algorithm="HS256")
 
     def test_verify_valid_token_returns_live_tier_from_db(self):
         """Valid JWT → 200 with {email, tier} where tier is LIVE from Supabase, not baked in token."""
@@ -212,6 +216,74 @@ class TestVerify:
 
         resp = client.get("/auth/verify")
         assert resp.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Tests: login expiry (LOGIN-EXPIRY)
+# ---------------------------------------------------------------------------
+
+_SECRET = "test-secret-for-unit-tests"
+_SECOND = timedelta(seconds=1)
+
+
+def _clock(now):
+    """Sets the API's clock. PyJWT's own clock, which checks `exp`, stays real."""
+    return patch("api.main.datetime", MagicMock(now=MagicMock(return_value=now)))
+
+
+def _get(path, claims):
+    """GET with a token of exactly these claims, for a standard user."""
+    from api.main import app
+    token = pyjwt.encode(claims, _SECRET, algorithm="HS256")
+    db = _mock_supabase_existing_user("user@test.com", "hash", "standard")
+    with patch("api.main.supabase", db):
+        return TestClient(app).get(path, headers={"Authorization": f"Bearer {token}"})
+
+
+class TestLoginExpiry:
+    CLAIMS = {"email": "user@test.com", "tier": "standard"}
+
+    @pytest.mark.parametrize("path", ["/auth/register", "/auth/login"])
+    def test_new_tokens_expire_after_30_days(self, path):
+        from api.main import app
+        password_hash = bcrypt.hashpw(b"pw", bcrypt.gensalt(4)).decode()
+        db = _mock_supabase_no_user() if path == "/auth/register" else \
+            _mock_supabase_existing_user("user@test.com", password_hash)
+        before = int(time.time())
+        with patch("api.main.supabase", db):
+            resp = TestClient(app).post(path, json={"email": "user@test.com", "password": "pw"})
+        after = int(time.time())
+        assert resp.status_code == 200
+        exp = pyjwt.decode(resp.json()["token"], _SECRET, algorithms=["HS256"])["exp"]
+        assert before + 30 * 86400 <= exp <= after + 30 * 86400
+
+    def test_token_works_until_it_expires(self):
+        assert _get("/auth/verify", {**self.CLAIMS, "exp": int(time.time()) + 60}).status_code == 200
+        resp = _get("/auth/verify", {**self.CLAIMS, "exp": int(time.time()) - 1})
+        assert (resp.status_code, resp.json()) == (401, {"detail": "Invalid or expired token."})
+
+    def test_cutoff_is_january_11_2027_eastern(self):
+        from api import main
+        assert main._NO_EXPIRY_CUTOFF == datetime(2027, 1, 11, tzinfo=timezone(timedelta(hours=-5)))
+
+    def test_token_without_expiry_works_before_the_cutoff(self):
+        from api import main
+        with _clock(main._NO_EXPIRY_CUTOFF - _SECOND):
+            assert _get("/auth/verify", self.CLAIMS).status_code == 200
+
+    # /inhouse/contacts stands for every other login-only endpoint: they all use _require_jwt.
+    @pytest.mark.parametrize("path", ["/auth/verify", "/inhouse/contacts"])
+    @pytest.mark.parametrize("late", [timedelta(0), timedelta(days=365)])
+    def test_token_without_expiry_is_401_from_the_cutoff_on(self, path, late):
+        from api import main
+        with _clock(main._NO_EXPIRY_CUTOFF + late):
+            resp = _get(path, self.CLAIMS)
+        assert (resp.status_code, resp.json()) == (401, {"detail": "Invalid or expired token."})
+
+    def test_token_with_expiry_still_works_after_the_cutoff(self):
+        from api import main
+        with _clock(main._NO_EXPIRY_CUTOFF + timedelta(days=365)):
+            assert _get("/auth/verify", {**self.CLAIMS, "exp": 4102444800}).status_code == 200
 
 
 # ---------------------------------------------------------------------------

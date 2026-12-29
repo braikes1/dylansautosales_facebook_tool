@@ -39,7 +39,7 @@ CAR = f"/source/cars/{CAR_ID}"
 # ── fakes ────────────────────────────────────────────────────────────────────
 
 def _auth(email="user@test.com", claim="standard"):
-    token = pyjwt.encode({"email": email, "tier": claim},
+    token = pyjwt.encode({"email": email, "tier": claim, "exp": 4102444800},
                          os.environ["JWT_SECRET"], algorithm="HS256")
     return {"Authorization": f"Bearer {token}"}
 

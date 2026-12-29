@@ -59,7 +59,7 @@ def _paid_user_in_db():
 
 
 def _auth(email="user@test.com", tier="standard"):
-    token = pyjwt.encode({"email": email, "tier": tier},
+    token = pyjwt.encode({"email": email, "tier": tier, "exp": 4102444800},
                          os.environ["JWT_SECRET"], algorithm="HS256")
     return {"Authorization": f"Bearer {token}"}
 

@@ -62,7 +62,7 @@ def contacts_file(tmp_path):
 
 
 def _auth(**claims):
-    token = pyjwt.encode({"email": "user@test.com", "tier": "no_tier", **claims},
+    token = pyjwt.encode({"email": "user@test.com", "tier": "no_tier", "exp": 4102444800, **claims},
                          main._JWT_SECRET, algorithm="HS256")
     return {"Authorization": f"Bearer {token}"}
 

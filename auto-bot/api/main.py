@@ -13,7 +13,7 @@ import urllib.parse
 from typing import Any, List, Optional, Tuple
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import jwt as pyjwt
@@ -35,6 +35,10 @@ app = FastAPI()
 _SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
 _SUPABASE_SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_KEY", "")
 _JWT_SECRET = os.environ.get("JWT_SECRET", "")
+_JWT_LIFETIME = timedelta(days=30)
+# Tokens issued before LOGIN-EXPIRY have no "exp". They work until this moment
+# (midnight Eastern, start of January 11, 2027), then get 401.
+_NO_EXPIRY_CUTOFF = datetime(2027, 1, 11, 5, tzinfo=timezone.utc)
 
 supabase: Client = create_client(_SUPABASE_URL, _SUPABASE_SERVICE_KEY) if _SUPABASE_URL and _SUPABASE_SERVICE_KEY else None  # type: ignore
 
@@ -1227,8 +1231,9 @@ class AuthBody(BaseModel):
 
 
 def _issue_jwt(email: str, tier: str) -> str:
-    """Sign a JWT containing email and tier using JWT_SECRET."""
-    return pyjwt.encode({"email": email, "tier": tier}, _JWT_SECRET, algorithm="HS256")
+    """Sign a JWT containing email and tier using JWT_SECRET. Expires after _JWT_LIFETIME."""
+    expires = datetime.now(timezone.utc) + _JWT_LIFETIME
+    return pyjwt.encode({"email": email, "tier": tier, "exp": expires}, _JWT_SECRET, algorithm="HS256")
 
 
 @app.post("/auth/register")
@@ -1286,15 +1291,7 @@ def auth_verify(authorization: Optional[str] = Header(default=None)):
     - Returns { email, tier, in_house } if valid
     - Returns 401 if missing, invalid, or expired
     """
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing or malformed Authorization header.")
-
-    token = authorization.split(" ", 1)[1]
-    try:
-        payload = pyjwt.decode(token, _JWT_SECRET, algorithms=["HS256"])
-    except pyjwt.PyJWTError:
-        raise HTTPException(status_code=401, detail="Invalid or expired token.")
-
+    payload = _require_jwt(authorization)
     email = payload.get("email")
     result = supabase.table("users").select("email, tier, in_house").eq("email", email).execute()
     if not result.data:
@@ -1334,9 +1331,12 @@ def _require_jwt(authorization: Optional[str]) -> dict:
         raise HTTPException(status_code=401, detail="Missing or malformed Authorization header.")
     token = authorization.split(" ", 1)[1]
     try:
-        return pyjwt.decode(token, _JWT_SECRET, algorithms=["HS256"])
+        payload = pyjwt.decode(token, _JWT_SECRET, algorithms=["HS256"])
     except pyjwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid or expired token.")
+    if "exp" not in payload and datetime.now(timezone.utc) >= _NO_EXPIRY_CUTOFF:
+        raise HTTPException(status_code=401, detail="Invalid or expired token.")
+    return payload
 
 
 def _require_paid_pull(authorization: Optional[str]) -> dict:

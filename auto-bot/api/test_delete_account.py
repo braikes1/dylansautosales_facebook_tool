@@ -187,7 +187,7 @@ def world(monkeypatch):
 
 
 def _token(email=EMAIL):
-    return pyjwt.encode({"email": email, "tier": "standard"}, main._JWT_SECRET, algorithm="HS256")
+    return pyjwt.encode({"email": email, "tier": "standard", "exp": 4102444800}, main._JWT_SECRET, algorithm="HS256")
 
 
 def _post(password=PASSWORD, email=EMAIL, **kwargs):
@@ -281,7 +281,7 @@ def test_wrong_password_is_403_and_changes_nothing(world, password):
 @pytest.mark.parametrize("headers", [
     {}, {"Authorization": _token()}, {"Authorization": "Bearer nope"},
     {"Authorization": "Bearer " + pyjwt.encode({"email": EMAIL}, "x" * 40, algorithm="HS256")},
-    {"Authorization": "Bearer " + pyjwt.encode({"tier": "standard"}, main._JWT_SECRET, algorithm="HS256")},
+    {"Authorization": "Bearer " + pyjwt.encode({"tier": "standard", "exp": 4102444800}, main._JWT_SECRET, algorithm="HS256")},
 ])
 def test_not_signed_in_is_401(world, headers):
     assert _post(headers=headers).status_code == 401

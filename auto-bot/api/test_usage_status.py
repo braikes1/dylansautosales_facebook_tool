@@ -34,7 +34,7 @@ def _clean():
 
 
 def _auth(email="user@test.com"):
-    token = pyjwt.encode({"email": email, "tier": "standard"},
+    token = pyjwt.encode({"email": email, "tier": "standard", "exp": 4102444800},
                          os.environ["JWT_SECRET"], algorithm="HS256")
     return {"Authorization": f"Bearer {token}"}
 
