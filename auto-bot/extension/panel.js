@@ -328,7 +328,7 @@ function renderDetail() {
     return;
   }
   if (state.detail.apiError) {
-    loading.innerHTML = `<span style="color:#ef4444;">⚠ API Error: ${state.detail.apiError}<br><br>Make sure the AutoBot launcher app is open and the server is running (green dot).<br>Then click ${state.detail.base.pageTitle !== undefined ? "Pull this car" : "the vehicle card"} again.</span>`;
+    loading.innerHTML = `<span style="color:#ef4444;">⚠ This car could not be pulled.<br><br>Check your internet connection, then click ${state.detail.base.pageTitle !== undefined ? "Pull this car" : "the vehicle card"} to try again.</span>`;
     loading.hidden = false;
     content.hidden = true;
     return;

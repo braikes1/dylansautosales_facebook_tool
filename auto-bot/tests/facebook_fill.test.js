@@ -230,13 +230,21 @@ browserTest('a mileage of 300 or more is used as it is, and the description is n
 
 browserTest('a mileage under 300 is typed as 300, and the description gives the real one', () => {
   for (const [mileage, condition, actual] of [
-    ['12 miles', 'New', '12'], ['299', 'Used', '299'], ['0', 'New', '0'], ['0 miles', 'Used', '0'], ['12.5 mi', 'New', '12.5'],
+    ['12 miles', 'New', '12'], ['299', 'Used', '299'], ['1', 'Used', '1'], ['12.5 mi', 'New', '12.5'],
   ]) {
     const { boxes } = fill({ mileage, condition });
     assert.equal(boxes.Mileage, '300', `${mileage}, ${condition}`);
     assert.equal(boxes.Description, `${CAR.description}\n\nActual miles: ${actual}`, `${mileage}, ${condition}`);
   }
   assert.equal(fill({ mileage: '12', description: '' }).boxes.Description, 'Actual miles: 12');
+});
+
+browserTest('a mileage of 0 is typed as 300, with no note in the description', () => {
+  for (const [mileage, condition] of [['0', 'New'], ['0 miles', 'Used']]) {
+    const { boxes } = fill({ mileage, condition });
+    assert.equal(boxes.Mileage, '300', `${mileage}, ${condition}`);
+    assert.equal(boxes.Description, CAR.description, `${mileage}, ${condition}`);
+  }
 });
 
 browserTest('a mileage that cannot be read for sure is left empty', () => {

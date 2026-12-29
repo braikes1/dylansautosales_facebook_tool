@@ -115,7 +115,14 @@ test('no screen shows the scrape button, the list or a way back to it', { skip: 
     assert.doesNotMatch(text, /scrape|inventory|back to|results|vehicle card/i, screen);
   }
   assert.match(seen['several cars'].text, /more than one car/);
-  assert.match(seen['failed pull'].text, /server down/);
+  assert.match(seen['failed pull'].text, /This car could not be pulled\.\s+Check your internet connection, then click Pull this car to try again\./);
+  assert.doesNotMatch(seen['failed pull'].text, /launcher|autobot|server|API/i);
+});
+
+test('nothing in the extension mentions the launcher app', () => {
+  for (const file of ['panel.html', 'panel.js', 'service_worker.js', 'facebook_fill.js', 'manifest.json']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(EXTENSION, file), 'utf8'), /launcher|autobot/i, file);
+  }
 });
 
 test('the store description does not promise the inventory list', () => {

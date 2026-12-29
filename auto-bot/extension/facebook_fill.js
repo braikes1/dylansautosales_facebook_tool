@@ -463,7 +463,8 @@
 
   // `typed` goes in the mileage box ("" leaves it empty). Facebook refuses less
   // than 300, so a lower real mileage is typed as 300 and `note`, for the
-  // description, gives the real one. A new car without a mileage gets 300 too.
+  // description, gives the real one. 0 gets no note: dealers
+  // also use it for "unknown". A new car without a mileage gets 300 too.
   function mileageToType(rawMileage, rawCondition) {
     const FB_MINIMUM = 300;
     const text = String(rawMileage || "").trim();
@@ -474,7 +475,7 @@
     if (m) {
       const miles = parseFloat(m[1].replace(/,/g, "")) * (m[2] ? 1000 : 1);
       if (miles < FB_MINIMUM) {
-        return { typed: String(FB_MINIMUM), note: `Actual miles: ${miles}` };
+        return { typed: String(FB_MINIMUM), note: miles >= 1 ? `Actual miles: ${miles}` : "" };
       }
       return { typed: String(Math.round(miles)), note: "" };
     }
