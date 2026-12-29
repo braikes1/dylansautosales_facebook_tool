@@ -1,6 +1,8 @@
 // service_worker.js
 
-let latestListing = null;
+// Facebook tab id -> the car sent to it. A form opened by hand has no car.
+const listingsByTab = new Map();
+let tabsOpening = Promise.resolve(); // settles once every car above has its tab id
 
 const API_BASE    = "https://dylansautosales-facebook-tool.onrender.com";
 const API_EXTRACT = `${API_BASE}/fb/extract_html`;
@@ -59,14 +61,17 @@ async function downloadImagesAsBase64(urls) {
 // ====== Message router ======
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "FB_OPEN_MARKETPLACE") {
-    latestListing = msg.payload || null;
-    chrome.tabs.create({ url: "https://www.facebook.com/marketplace/create/vehicle" });
+    const opened = chrome.tabs
+      .create({ url: "https://www.facebook.com/marketplace/create/vehicle" })
+      .then((tab) => listingsByTab.set(tab.id, msg.payload || null))
+      .catch((err) => console.error("[sw] Could not open Facebook:", err));
+    tabsOpening = Promise.all([tabsOpening, opened]);
     sendResponse && sendResponse({ ok: true });
     return true;
   }
 
   if (msg.type === "FB_GET_VEHICLE_DATA") {
-    sendResponse && sendResponse({ listing: latestListing });
+    tabsOpening.then(() => sendResponse({ listing: listingsByTab.get(sender.tab?.id) || null }));
     return true;
   }
 

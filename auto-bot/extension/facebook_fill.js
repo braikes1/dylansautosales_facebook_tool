@@ -104,51 +104,40 @@
 
   // ---------- Generic finders ----------
 
-  function findInputByLabels(labels, scope = document) {
+  // First text inside a <label>. Skips aria-hidden parts: Facebook mirrors the
+  // typed description into one.
+  function firstLabelText(label) {
+    const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const text = walker.currentNode.nodeValue.trim();
+      const skip = walker.currentNode.parentElement.closest(
+        '[aria-hidden="true"],textarea'
+      );
+      if (text && !(skip && label.contains(skip))) return text;
+    }
+    return "";
+  }
+
+  // The label that belongs to this box itself, never text that is merely nearby.
+  function ownLabelText(el) {
+    const named = comboboxLabelText(el); // aria-labelledby, then aria-label
+    if (named) return named;
+    const label = el.labels ? el.labels[0] : el.closest("label");
+    return (
+      (label && firstLabelText(label)) ||
+      (el.getAttribute("placeholder") || "").trim()
+    );
+  }
+
+  // Returns a visible box only if its own label is one of `labels`. No match
+  // returns null: an empty box is better than a wrong one.
+  function findInputByLabels(labels, scope = document, selector = "input,textarea") {
     const lower = labels.map((l) => l.toLowerCase());
-
-    // 1) Direct inputs / textareas via placeholder or aria-label
-    const all = Array.from(scope.querySelectorAll("input,textarea"));
-
-    for (const el of all) {
-      const ph = (el.getAttribute("placeholder") || "").toLowerCase();
-      const al = (el.getAttribute("aria-label") || "").toLowerCase();
-
-      if (
-        lower.some(
-          (lbl) =>
-            ph === lbl ||
-            ph.includes(lbl) ||
-            al === lbl ||
-            al.includes(lbl)
-        )
-      ) {
-        const r = el.getBoundingClientRect();
-        if (r.width && r.height) return el;
-      }
+    for (const el of scope.querySelectorAll(selector)) {
+      if (!lower.includes(ownLabelText(el).toLowerCase())) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width && r.height) return el;
     }
-
-    // 2) Visible label text near inputs
-    const labelsNodes = Array.from(
-      scope.querySelectorAll("label,div,span,strong")
-    ).filter((n) => {
-      const t = (n.textContent || "").trim().toLowerCase();
-      return lower.some((lbl) => t === lbl || t.includes(lbl));
-    });
-
-    for (const lab of labelsNodes) {
-      const container =
-        lab.closest(
-          'form,[role="group"],[data-visualcompletion],section,div,[aria-labelledby]'
-        ) || lab.parentElement;
-      if (!container) continue;
-      const input = container.querySelector("input,textarea");
-      if (input) {
-        const r = input.getBoundingClientRect();
-        if (r.width && r.height) return input;
-      }
-    }
-
     return null;
   }
 
@@ -173,53 +162,7 @@
     return null;
   }
 
-  // ---------- Special: Year finder (dropdown / combobox) ----------
-
-  function findYearField(scope) {
-    // Look for Year-related inputs/comboboxes
-    const candidates = Array.from(
-      scope.querySelectorAll('input,textarea,[role="combobox"],[role="textbox"]')
-    );
-
-    const lowerMatch = (txt) =>
-      (txt || "").toLowerCase().includes("year");
-
-    for (const el of candidates) {
-      const al = (el.getAttribute("aria-label") || "").toLowerCase();
-      const ph = (el.getAttribute("placeholder") || "").toLowerCase();
-      const id = (el.id || "").toLowerCase();
-
-      if (lowerMatch(al) || lowerMatch(ph) || lowerMatch(id)) {
-        const r = el.getBoundingClientRect();
-        if (r.width && r.height) return el;
-      }
-    }
-
-    // fallback: visible label text "Year"
-    const labels = Array.from(
-      scope.querySelectorAll("label,div,span,strong")
-    ).filter((n) => {
-      const t = (n.textContent || "").trim().toLowerCase();
-      return t === "year" || t.includes("year");
-    });
-
-    for (const lab of labels) {
-      const container =
-        lab.closest(
-          'form,[role="group"],[data-visualcompletion],section,div,[aria-labelledby]'
-        ) || lab.parentElement;
-      if (!container) continue;
-      const input = container.querySelector(
-        'input,textarea,[role="combobox"],[role="textbox"]'
-      );
-      if (input) {
-        const r = input.getBoundingClientRect();
-        if (r.width && r.height) return input;
-      }
-    }
-
-    return null;
-  }
+  // ---------- Special: Year (dropdown / combobox) ----------
 
   async function selectYearFromDropdown(scope, yearValue) {
     const yearStr = String(yearValue || "").trim();
@@ -228,7 +171,7 @@
       return;
     }
 
-    const yearField = findYearField(scope);
+    const yearField = findComboboxByLabel(scope, "Year");
     if (!yearField) {
       console.log("[fb-fill] Year field not found");
       return;
@@ -270,55 +213,10 @@
     }
   }
 
-  function findVehicleTypeField(scope) {
-    const candidates = Array.from(
-      scope.querySelectorAll('[role="combobox"],input,textarea,[role="textbox"]')
-    );
-
-    const lowerMatch = (txt) =>
-      (txt || "").toLowerCase().includes("vehicle type");
-
-    for (const el of candidates) {
-      const al = (el.getAttribute("aria-label") || "").toLowerCase();
-      const ph = (el.getAttribute("placeholder") || "").toLowerCase();
-      const id = (el.id || "").toLowerCase();
-
-      if (lowerMatch(al) || lowerMatch(ph) || lowerMatch(id)) {
-        const r = el.getBoundingClientRect();
-        if (r.width && r.height) return el;
-      }
-    }
-
-    // fallback: label text "Vehicle type"
-    const labels = Array.from(
-      scope.querySelectorAll("label,div,span,strong")
-    ).filter((n) => {
-      const t = (n.textContent || "").trim().toLowerCase();
-      return t === "vehicle type" || t.includes("vehicle type");
-    });
-
-    for (const lab of labels) {
-      const container =
-        lab.closest(
-          'form,[role="group"],[data-visualcompletion],section,div,[aria-labelledby]'
-        ) || lab.parentElement;
-      if (!container) continue;
-      const input = container.querySelector(
-        '[role="combobox"],input,textarea,[role="textbox"]'
-      );
-      if (input) {
-        const r = input.getBoundingClientRect();
-        if (r.width && r.height) return input;
-      }
-    }
-
-    return null;
-  }
-
   async function selectVehicleTypeCarTruck(scope) {
     const targetText = "Car/Truck";
 
-    const vtField = findVehicleTypeField(scope);
+    const vtField = findComboboxByLabel(scope, "Vehicle type");
     if (!vtField) {
       LOG("Vehicle type field not found");
       return;
@@ -418,6 +316,16 @@
     }
     LOG(`${labelText} field:`, field);
 
+    // Boxes already on the page are never this dropdown's search box.
+    const existing = new Set(document.querySelectorAll("input,textarea"));
+    // Let the previous list finish closing (up to 1.5s). Any list still open
+    // after that belongs to another dropdown.
+    const openLists = () =>
+      Array.from(document.querySelectorAll('[role="listbox"]')).filter(
+        (lb) => lb.getBoundingClientRect().height
+      );
+    for (let i = 0; i < 15 && openLists().length; i++) await sleep(100);
+    const otherLists = new Set(openLists());
     field.click();
     field.focus?.();
     await sleep(450);
@@ -426,7 +334,7 @@
     // their option list. Type the value to filter so the option renders.
     let searchInput = null;
     const ae = document.activeElement;
-    if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA") && ae !== field) {
+    if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA") && !existing.has(ae)) {
       searchInput = ae;
     }
     if (!searchInput) {
@@ -435,7 +343,7 @@
       );
       for (const box of openBoxes) {
         const inp = box.querySelector('input[type="text"],input:not([type])');
-        if (inp) {
+        if (inp && !existing.has(inp)) {
           const r = inp.getBoundingClientRect();
           if (r.width && r.height) { searchInput = inp; break; }
         }
@@ -463,14 +371,19 @@
     for (let attempt = 0; attempt < 14 && !option; attempt++) {
       const listboxes = Array.from(
         document.querySelectorAll('[role="listbox"]')
-      );
+      ).filter((lb) => !otherLists.has(lb));
       let optionEls = [];
       for (const lb of listboxes) {
         optionEls = optionEls.concat(
-          Array.from(lb.querySelectorAll('[role="option"]'))
+          Array.from(lb.querySelectorAll('[role="option"]')).filter(
+            (o) => o.getBoundingClientRect().height // skip closed, hidden lists
+          )
         );
       }
-      option = optionEls.find(matchOpt);
+      option =
+        optionEls.find(
+          (o) => (o.textContent || "").trim().toLowerCase() === wantLower
+        ) || optionEls.find(matchOpt);
       if (option) break;
 
       if (listboxes.length) {
@@ -502,7 +415,7 @@
     return !!option;
   }
 
-  // ---------- Color mapping + clean-title helpers ----------
+  // ---------- Color, condition and mileage helpers ----------
 
   function normalizeColor(raw) {
     const s = String(raw || "").toLowerCase();
@@ -548,30 +461,26 @@
     return "Good";
   }
 
-  async function checkCleanTitle(scope) {
-    const els = [
-      ...scope.querySelectorAll(
-        '[role="checkbox"],[role="switch"],input[type="checkbox"]'
-      ),
-    ];
-    for (const el of els) {
-      const al = (el.getAttribute("aria-label") || "").toLowerCase();
-      const near = (el.closest("label")?.textContent || "").toLowerCase();
-      if ((al + " " + near).includes("clean title")) {
-        const checked =
-          el.getAttribute("aria-checked") === "true" || el.checked === true;
-        if (!checked) {
-          el.click();
-          LOG("Clean title checked");
-        } else {
-          LOG("Clean title already checked");
-        }
-        await sleep(120);
-        return true;
-      }
+  // Digits to type for mileage, or "" to leave the box empty. A real mileage is
+  // never changed, even a low one. Only a new car without one gets the default.
+  function mileageToType(rawMileage, rawCondition) {
+    const NEW_CAR_DEFAULT = "300"; // change here if FB needs different
+    const text = String(rawMileage || "").trim();
+    // The whole text must be one mileage, such as "54,233 miles" or "54k".
+    const m = text.match(
+      /^(?:(?:mileage|odometer)\s*:?\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(k)?\s*(?:mi\.?|miles?)?$/i
+    );
+    if (m) {
+      const miles = parseFloat(m[1].replace(/,/g, "")) * (m[2] ? 1000 : 1);
+      return String(Math.round(miles));
     }
-    LOG("Clean title checkbox not found");
-    return false;
+    // A number we can't read for sure, such as "12,345 km", is left to the user.
+    if (/\d/.test(text)) return "";
+    // "Like New" and "Certified" are used cars.
+    const isNew = /^(brand[- ])?new( (car|vehicle))?$/i.test(
+      String(rawCondition || "").trim()
+    );
+    return isNew ? NEW_CAR_DEFAULT : "";
   }
 
   // ---------- TEMP DIAGNOSTIC: dump remaining form labels (remove later) ----------
@@ -609,57 +518,17 @@
   // ---------- Special: Description finder ----------
 
   function findDescriptionEditable(scope = document) {
-    // 1) Try input/textarea with description-like labels first
-    const textInput = findInputByLabels(
-      ["description", "describe your vehicle", "describe your listing"],
-      scope
-    );
+    const labels = ["description", "describe your vehicle", "describe your listing"];
+
+    // 1) Try input/textarea first
+    const textInput = findInputByLabels(labels, scope);
     if (textInput) {
       LOG("Description as input/textarea:", textInput);
       return { el: textInput, isContentEditable: false };
     }
 
     // 2) Then contenteditable
-    const root =
-      scope.querySelector('[data-pagelet="MarketplaceComposerPagelet"]') ||
-      scope.querySelector('[aria-label*="Marketplace"]') ||
-      scope;
-
-    const editables = Array.from(
-      root.querySelectorAll('[contenteditable="true"],[role="textbox"]')
-    );
-    if (!editables.length) {
-      LOG("No contenteditable/role=textboxes found for description searching");
-      return null;
-    }
-
-    let candidate = editables.find((n) => {
-      const label = (n.getAttribute("aria-label") || "").toLowerCase();
-      const ph = (n.getAttribute("placeholder") || "").toLowerCase();
-      const txt = (n.textContent || "").toLowerCase();
-      return (
-        label.includes("description") ||
-        label.includes("describe") ||
-        ph.includes("description") ||
-        ph.includes("describe") ||
-        txt.includes("describe your vehicle") ||
-        txt.includes("describe your listing")
-      );
-    });
-
-    if (!candidate) {
-      // fallback: biggest editable block
-      const scored = editables
-        .map((n) => {
-          const r = n.getBoundingClientRect();
-          return { n, area: r.width * r.height };
-        })
-        .filter((x) => x.area > 50 * 50)
-        .sort((a, b) => b.area - a.area);
-
-      candidate = scored[0]?.n || null;
-    }
-
+    const candidate = findInputByLabels(labels, scope, '[contenteditable="true"]');
     if (candidate) {
       LOG("Description as contenteditable:", candidate);
       return { el: candidate, isContentEditable: true };
@@ -704,6 +573,8 @@
       listingRaw.Description ||
       listingRaw.description ||
       "";
+
+    const vin = String(listingRaw.VIN || listingRaw.vin || "").trim().toUpperCase();
 
     const mileage =
       listingRaw.Mileage ||
@@ -750,6 +621,7 @@
       Model: model,
       Price: price,
       Description: description,
+      VIN: vin,
       Mileage: mileage,
       Condition: condition,
       ExteriorColor: exteriorColor,
@@ -885,7 +757,25 @@
       return;
     }
 
-    await selectVehicleTypeCarTruck(composer)
+    await selectVehicleTypeCarTruck(composer);
+
+    // Picking a type adds the other car fields. Give them up to 3s to appear.
+    for (let i = 0; i < 20 && !findInputByLabels(["mileage"], composer); i++) {
+      await sleep(150);
+    }
+
+    // VIN – only a real one (17 characters, no I, O or Q). Filled after the type,
+    // because picking a type can redraw the boxes.
+    if (/^[A-HJ-NPR-Z0-9]{17}$/.test(listing.VIN)) {
+      const vinInput = findInputByLabels(["vin"], composer);
+      LOG("VIN input:", vinInput);
+      if (vinInput) {
+        await typeIntoInput(vinInput, listing.VIN);
+        await sleep(80);
+      }
+    } else {
+      LOG("No valid VIN, leaving it empty:", listing.VIN);
+    }
 
     // Price
     if (listing.Price) {
@@ -899,9 +789,17 @@
       }
     }
 
-    // Make – dropdown on the Car/Truck form
+    // Make – dropdown on the Car/Truck form, text box on the others
     if (listing.Make) {
-      await selectFromDropdown(composer, "Make", listing.Make);
+      const makeInput =
+        !findComboboxByLabel(composer, "Make") &&
+        findInputByLabels(["make"], composer);
+      if (makeInput) {
+        LOG("Make input:", makeInput);
+        await typeIntoInput(makeInput, String(listing.Make));
+      } else {
+        await selectFromDropdown(composer, "Make", listing.Make);
+      }
       await sleep(80);
     }
 
@@ -915,14 +813,11 @@
       }
     }
 
-    // Mileage – text input; new vehicles default to a minimum
-    {
-      const NEW_CAR_MIN_MILEAGE = "300"; // change here if FB needs different
-      let mileageVal = String(listing.Mileage || "").replace(/[^0-9]/g, "");
-      const cond = String(listing.Condition || "").toLowerCase();
-      if (!mileageVal || cond.includes("new")) {
-        mileageVal = NEW_CAR_MIN_MILEAGE;
-      }
+    // Mileage – text input
+    const mileageVal = mileageToType(listing.Mileage, listing.Condition);
+    if (!mileageVal) {
+      LOG("No mileage, leaving it empty");
+    } else {
       const mileageInput = findInputByLabels(["mileage"], composer);
       LOG("Mileage input:", mileageInput, "value:", mileageVal);
       if (mileageInput) {
@@ -944,13 +839,13 @@
 
     // Exterior color – dropdown
     if (listing.ExteriorColor) {
-      await selectFromDropdown(composer, "Exterior color", listing.ExteriorColor);
+      await selectFromDropdown(composer, "Exterior color", listing.ExteriorColor, { exact: true });
       await sleep(80);
     }
 
     // Interior color – dropdown
     if (listing.InteriorColor) {
-      await selectFromDropdown(composer, "Interior color", listing.InteriorColor);
+      await selectFromDropdown(composer, "Interior color", listing.InteriorColor, { exact: true });
       await sleep(80);
     }
 
@@ -959,7 +854,8 @@
       await selectFromDropdown(
         composer,
         "Vehicle condition",
-        mapVehicleCondition(listing.Condition)
+        mapVehicleCondition(listing.Condition),
+        { exact: true }
       );
       await sleep(80);
     }
@@ -969,9 +865,6 @@
       await selectFromDropdown(composer, "Fuel type", listing.FuelType);
       await sleep(80);
     }
-
-    // Clean title checkbox
-    await checkCleanTitle(composer);
 
     // Description – textarea or contenteditable
     if (listing.Description) {
@@ -1010,6 +903,10 @@
     LOG("Background payload:", payload);
 
     const listingRaw = payload && payload.listing ? payload.listing : null;
+    if (!listingRaw) {
+      LOG("No car sent, leaving the form alone.");
+      return;
+    }
     await fillFromListing(listingRaw);
   }
 
