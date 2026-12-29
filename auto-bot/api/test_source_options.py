@@ -628,7 +628,7 @@ class TestSuggest:
         assert len(visor.calls) == before and not visor.background
 
     def test_first_keystroke_answers_at_once_and_loads_once(self, visor):
-        for typed in ("ca", "cam", "camr"):
+        for typed in ("cam", "camr", "camry"):
             assert _get(f"/source/suggest?q={typed}").json() == {"suggestions": [], "ready": False}
         assert not visor.calls and len(visor.background) == 1
 
@@ -701,6 +701,103 @@ class TestSuggest:
             source_options.limiter.reset()
             visor.facet_calls = 0
 
+    def test_makes_match_after_restarts_used_up_the_day(self, visor, capsys):
+        """The bug: each restart loads the names again, until our own daily limit stops even the makes."""
+        visor.catalog = {**CATALOG, **{f"Make {i}": {"M": []} for i in range(20)}}
+        for _ in range(3):
+            source_options.reset()  # a restart: memory is empty, Visor's bill is not
+            _load_all(visor)
+        assert visor.facet_calls == source_options.DEFAULT_DAILY_LIMIT - source_options.KEPT_FOR_USERS
+        assert "name loading stopped: 429 source_options_limit" in capsys.readouterr().out
+        assert _get("/source/suggest?q=ford").json() == {
+            "suggestions": [{"make": "Ford", "model": None}], "ready": False}
+
+    @pytest.mark.parametrize("path,failure", [
+        ("/facets", 429), ("/facets", 500), ("/facets", requests.Timeout()), ("/usage", 403), ("/usage", 429)])
+    def test_makes_match_when_visor_fails(self, visor, path, failure):
+        visor.status[path] = failure
+        _load_all(visor)
+        assert _suggested("ford") == [("Ford", None)]
+
+    @pytest.mark.parametrize("typed,make", [
+        ("fo", "Ford"), ("FORD", "Ford"), ("chevy", "Chevrolet"), ("vw", "Volkswagen"), ("benz", "Mercedes-Benz"),
+        ("mercedes", "Mercedes-Benz"), ("infinity", "INFINITI"), ("land r", "Land Rover"), ("used 2022 ford", "Ford"),
+        ("ford mustang", "Ford"), ("mustang ford", "Ford"), ("camry toyota 2022", "Toyota"), ("black ford", "Ford"),
+        ("c hr toyota", "Toyota"), ("c300 mercedes", "Mercedes-Benz"), ("c300 benz", "Mercedes-Benz"), ("wraith rolls", "Rolls-Royce"),
+        ("giulia alfa", "Alfa Romeo"), ("db11 aston", "Aston Martin"), ("evoque land rover black", "Land Rover"),
+        ("silverado chevy", "Chevrolet"), ("rolls", "Rolls-Royce"), ("to", "Toyota")])
+    def test_makes_match_before_anything_is_loaded(self, visor, typed, make):
+        assert _suggested(typed)[0] == (make, None)
+        assert not visor.calls
+
+    def test_every_known_make_matches_itself(self, visor):
+        for make in source_options.KNOWN_MAKES:
+            assert _suggested(make)[0] == (make, None)
+
+    def test_visors_spelling_wins_and_no_make_is_offered_twice(self, visor):
+        visor.catalog = {"Mini": {"Cooper": []}, "RAM": {"1500": []}}
+        _load_all(visor)
+        assert _suggested("mini") == [("Mini", None), ("Mini", "Cooper")]
+        assert _suggested("ram") == [("RAM", None), ("RAM", "1500")]
+
+    @pytest.mark.parametrize("catalog,truncated", [({}, []), ({"Toyota": {"Camry": []}}, ["make"])])
+    def test_a_make_missing_from_visors_list_still_matches(self, visor, catalog, truncated):
+        visor.catalog, visor.truncated = catalog, truncated
+        _load_all(visor)
+        assert _suggested("ford") == [("Ford", None)]
+
+    def test_makes_visor_does_not_list_come_after_real_models(self, visor):
+        visor.catalog = {"Lexus": {"IS": []}, "Hyundai": {"Santa Fe": []}, "GMC": {"HUMMER EV": []}}
+        _load_all(visor)
+        assert _suggested("is") == [("Lexus", "IS"), ("Isuzu", None)]
+        assert _suggested("sa")[0] == ("Hyundai", "Santa Fe")
+        assert _suggested("hummer") == [("GMC", "HUMMER EV"), ("Hummer", None)]
+
+    def test_visors_order_of_makes_wins(self, visor):
+        visor.catalog = {"Maserati": {}, "Mazda": {}, "Honda": {}, "Hyundai": {}, "Ford": {}, "FIAT": {}}
+        _load_all(visor)
+        assert _suggested("ma")[:2] == [("Maserati", None), ("Mazda", None)]
+
+    def test_unlisted_makes_come_first_when_visors_list_was_cut_short(self, visor):
+        visor.catalog, visor.truncated = {"Lexus": {"IS": []}}, ["make"]
+        _load_all(visor)
+        assert _suggested("is") == [("Isuzu", None), ("Lexus", "IS")]
+
+    @pytest.mark.parametrize("typed,expected", [
+        ("hummer ev pickup", [("GMC", "HUMMER EV"), ("Hummer", None)]),
+        ("genesis coupe 2.0t", [("Hyundai", "Genesis Coupe"), ("Genesis", None)]),
+        ("jetta smart", [("Volkswagen", "Jetta"), ("smart", None)]),
+        ("jetta black ford", [("Volkswagen", "Jetta"), ("Ford", None)])])
+    def test_a_named_make_never_hides_a_model(self, visor, typed, expected):
+        visor.catalog = {"GMC": {"HUMMER EV": []}, "Hyundai": {"Genesis Coupe": []}, "Genesis": {"G80": []},
+                         "Volkswagen": {"Jetta": []}}
+        _load_all(visor)
+        assert _suggested(typed) == expected
+
+    def test_a_named_make_is_offered_among_many_models(self, visor):
+        visor.catalog = {"Toyota": {f"Car {i}": [] for i in range(50)}}
+        _load_all(visor)
+        found = _suggested("car black ford")
+        assert len(found) == 10 and found[-1] == ("Ford", None) and found[0] == ("Toyota", "Car 0")
+
+    def test_make_last_with_models_loaded(self, visor):
+        _load_all(visor)
+        assert _suggested("mustang ford") == [("Ford", "Mustang")]
+        assert _suggested("black ford") == [("Ford", None)]
+        assert _suggested("toyota camry se") == [("Toyota", "Camry")]
+
+    def test_an_unexpected_error_is_logged_and_makes_still_match(self, visor, monkeypatch, capsys):
+        def fail(**_):
+            raise RuntimeError("secret")
+        monkeypatch.setattr(source_options, "_load", fail)
+        _load_all(visor)
+        assert "name loading stopped: RuntimeError\n" in capsys.readouterr().out
+        assert _suggested("ford") == [("Ford", None)]
+
+    def test_known_makes_are_not_sent_to_visor(self, visor):
+        _load_all(visor)
+        assert [p.get("make") for p in visor.paid()] == [None, *CATALOG]
+
     def test_calls_are_spaced_out(self, visor, monkeypatch):
         gaps = []
         monkeypatch.setattr(source_options, "INDEX_GAP_SECONDS", 2)
@@ -751,15 +848,11 @@ class TestCitySearch:
         assert "latitude" not in params and "longitude" not in params
 
     @pytest.mark.parametrize("query", [
-        "", "city=Miami", "state=FL", "zip=33331&city=Miami&state=FL", "zip=33331&state=FL",
+        "city=Miami", "state=FL", "zip=", "zip=33331&city=Miami&state=FL", "zip=33331&state=FL",
         "city=&state=FL", "city=Miami&state=Florida", "city=Miami&state=F1", "zip=&city=Miami&state=FL"])
     def test_incomplete_or_mixed_location_is_422_and_free(self, visor, query):
         assert _get(f"/source/search?make=toyota&{query}").status_code == 422
         assert not visor.calls
-
-    def test_missing_zip_looks_the_same_as_before(self):
-        error = _get("/source/search?make=toyota").json()["detail"][0]
-        assert (error["type"], error["loc"], error["msg"]) == ("missing", ["query", "zip"], "Field required")
 
     @pytest.mark.parametrize("city,state", [("Edison", "NJ"), ("Brooklyn", "NY"), ("Miami", "ZZ"), ("!!", "FL")])
     def test_unknown_city_is_422_free_and_not_counted(self, visor, monkeypatch, city, state):

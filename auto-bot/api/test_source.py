@@ -255,7 +255,6 @@ class TestSearch:
         assert resp.json()["next_page"] is None
 
     @pytest.mark.parametrize("query", [
-        "make=toyota",                                # no ZIP
         "make=&zip=33331",                            # blank is not "any make"
         "make&zip=33331",
         "make=%20&zip=33331",
@@ -406,21 +405,35 @@ class TestAnyMake:
         assert "make" not in params and "postal_code" not in params
         assert "latitude" in params and "longitude" in params
 
-    @pytest.mark.parametrize("extra", ["model=Camry", "trim=SE", "model=Camry&trim=SE",
+    def test_trim_alone(self):
+        assert self._sent("zip=33331&trim=Laramie") == {**dict(TODAY[1:]), "trim": "Laramie"}
+
+    def test_trim_with_every_filter(self):
+        plain = self._sent("zip=33331&year=2024" + ALL_FILTERS)
+        assert self._sent("zip=33331&year=2024&trim=%20TRD%20Off-Road%20" + ALL_FILTERS) == {
+            **plain, "trim": "TRD Off-Road"}
+
+    @pytest.mark.parametrize("trim", ["", "%20", "Laramie,Limited", "x" * 61])
+    def test_bad_trim_alone_is_422_and_free(self, trim):
+        resp, get = _call(f"/source/search?zip=33331&trim={trim}")
+        assert resp.status_code == 422
+        get.assert_not_called()
+
+    def test_unknown_trim_alone_is_reported(self):
+        body = _search_body(rows=[], total=0)
+        body["meta"] = {"warnings": [{"code": "unmatched_filter_value", "param": "trim", "value": "Larami"}]}
+        resp, _ = _call("/source/search?trim=Larami", _answer(body))
+        assert resp.json()["unmatched"] == [{"param": "trim", "value": "Larami"}]
+
+    @pytest.mark.parametrize("extra", ["model=Camry", "model=Camry&trim=SE",
                                        "model=Camry&year=2026&max_price=25000"])
-    def test_model_or_trim_needs_a_make(self, monkeypatch, extra):
+    def test_model_needs_a_make(self, monkeypatch, extra):
         monkeypatch.setenv("SOURCE_USER_DAILY_LIMIT", "1")
         resp, get = _call(f"/source/search?zip=33331&{extra}")
         assert resp.status_code == 422
         assert [e["loc"] for e in resp.json()["detail"]] == [["query", "make"]]
         get.assert_not_called()
         assert _call(SEARCH, _answer(_search_body()))[0].status_code == 200  # not counted
-
-    @pytest.mark.parametrize("query", ["max_price=25000", "year=2024", "city=Miami", "state=FL"])
-    def test_location_is_still_required(self, query):
-        resp, get = _call(f"/source/search?{query}")
-        assert resp.status_code == 422
-        get.assert_not_called()
 
     def test_still_needs_a_paid_plan_and_counts_as_one_search(self, monkeypatch):
         monkeypatch.setenv("SOURCE_USER_DAILY_LIMIT", "1")
@@ -429,6 +442,63 @@ class TestAnyMake:
         get.assert_not_called()
         self._sent("zip=33331")
         assert _call("/source/search?zip=33331")[0].status_code == 429
+
+
+# ── search: no location ──────────────────────────────────────────────────────
+
+class TestNationwide:
+
+    _sent = TestAnyMake._sent
+    BASE = {k: v for k, v in TODAY if k not in ("postal_code", "radius")}
+    NOWHERE = {**BASE, "sort": "days_on_market"}
+
+    def test_no_place_no_radius_and_a_sort_that_needs_neither(self):
+        assert self._sent("make=toyota") == self.NOWHERE
+
+    @pytest.mark.parametrize("extra", ["&radius=25", "&radius=500", "&sort=nearest", "&sort=nearest&radius=25"])
+    def test_radius_and_nearest_mean_nothing_without_a_place(self, extra):
+        assert self._sent("make=toyota" + extra) == self.NOWHERE
+
+    @pytest.mark.parametrize("sort,visor", [
+        ("price_low", "price"), ("price_high", "-price"), ("miles_low", "miles"), ("year_new", "-year"),
+        ("discount", "discount"), ("recent", "days_on_market")])
+    def test_other_sorts_are_kept(self, sort, visor):
+        assert self._sent(f"make=toyota&sort={sort}") == {**self.NOWHERE, "sort": visor}
+
+    def test_a_radius_out_of_range_is_still_422(self):
+        resp, get = _call("/source/search?make=toyota&radius=501")
+        assert resp.status_code == 422
+        get.assert_not_called()
+
+    def test_every_filter_is_kept(self):
+        near = self._sent("make=toyota&zip=33331&model=Camry&trim=SE&year=2024" + ALL_FILTERS)
+        assert self._sent("make=toyota&model=Camry&trim=SE&year=2024" + ALL_FILTERS) == {
+            k: v for k, v in near.items() if k not in ("postal_code", "radius")}
+
+    def test_trim_alone(self):
+        no_make = {k: v for k, v in self.NOWHERE.items() if k != "make"}
+        assert self._sent("trim=Laramie") == {**no_make, "trim": "Laramie"}
+
+    def test_load_more(self):
+        assert self._sent("make=toyota&page=3") == {**self.NOWHERE, "offset": 200}
+        resp, _ = _call("/source/search?make=toyota&page=5", _answer(_search_body(next_offset=500)))
+        assert resp.json()["next_page"] is None
+
+    def test_distance_is_null(self):
+        body = _search_body()
+        del body["data"][0]["distance_miles"]  # Visor sends it only for a search with a place
+        resp, _ = _call("/source/search?make=toyota", _answer(body))
+        assert resp.json()["cars"][0]["distance_miles"] is None
+
+    def test_still_needs_a_paid_plan_and_counts_as_one_search(self, monkeypatch):
+        monkeypatch.setenv("SOURCE_USER_DAILY_LIMIT", "1")
+        resp, get = _call("/source/search?make=toyota", tier="no_tier")
+        assert resp.status_code == 403
+        get.assert_not_called()
+        self._sent("make=toyota")
+        resp, get = _call("/source/search?make=toyota")
+        assert resp.status_code == 429
+        get.assert_not_called()
 
 
 # ── one car ──────────────────────────────────────────────────────────────────

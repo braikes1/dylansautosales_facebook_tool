@@ -15,6 +15,16 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier, in_house}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
+## Source: search text fixes (SOURCE-SMART, 2026-12-29): branch `source-smart`, not merged or deployed
+
+- `/source/suggest` always matches makes, from a list in `api/source_options.py` when Visor's names are not loaded.
+  The cause was our own daily limit on name loading (30 calls, 21 per restart), which a few restarts in one day use up.
+  **Models still stop matching** for the rest of that UTC day.
+- `/source/search` works without a location (whole country, newest first, no radius), and `trim` works without a `make`.
+  `model` still needs one. Same $0.002, one call. Visor's spec, prices and API Agreement checked on 2026-12-29.
+
+Not yet run against the real Visor API.
+
 ## Source: MSRP (SOURCE-MSRP, 2026-12-29): branch `source-msrp`, not merged or deployed
 
 `/source/search` and `/source/cars/{listing_id}` send `msrp` for new cars, null for used and certified. No extra
@@ -28,7 +38,7 @@ $0.002 call. Values and what each filter leaves out: `docs/ENDPOINT_CONTRACT.md`
 Visor's OpenAPI spec on 2026-12-29. Not yet run against the real Visor API.
 
 SOURCE-ANY (2026-12-29, same branch): `make` is optional, so filters alone work. Blank is still a 422, and so is a
-`model` or `trim` without a `make`. A location is still required. Same $0.002, and with a make the request to Visor is unchanged.
+`model` without a `make`. (SOURCE-SMART later allowed `trim` alone, and no location.) Same $0.002, and with a make the request to Visor is unchanged.
 
 ## State tax rules data (TAX-50-RULES, 2026-12-26): branch `tax-50-rules`, not merged
 

@@ -1927,10 +1927,12 @@ def _source_pics_flags() -> dict:
     return {"has_pics": True, "pics_enabled": source.pics_enabled()}
 
 
-def _source_near(zip: Optional[str], city: Optional[str], state: Optional[str]) -> dict:
-    """Visor's search origin, from a ZIP or a city. Visor has no city parameter."""
+def _source_near(zip: Optional[str], city: Optional[str], state: Optional[str]) -> Optional[dict]:
+    """Visor's search origin, from a ZIP or a city. Visor has no city parameter. None: nationwide."""
     if zip:
         return {"postal_code": zip}
+    if not city:
+        return None
     place = places.find(city, state)
     if place is None:
         raise HTTPException(status_code=422, detail={
@@ -1940,14 +1942,12 @@ def _source_near(zip: Optional[str], city: Optional[str], state: Optional[str]) 
 
 
 def _source_check_location(zip: Optional[str], city: Optional[str], state: Optional[str]) -> None:
-    """A ZIP, or a city and state. Same 422 shape as FastAPI's own checks."""
+    """A ZIP, a city and state, or nothing. Same 422 shape as FastAPI's own checks."""
     def refuse(field: str, kind: str, message: str):
         raise RequestValidationError([
             {"type": kind, "loc": ("query", field), "msg": message, "input": None}])
     if zip and (city or state):
         refuse("zip", "value_error", "Send zip, or city and state, not both")
-    if not zip and not city and not state:
-        refuse("zip", "missing", "Field required")
     if city and not state:
         refuse("state", "missing", "Field required")
     if state and not city:
@@ -1987,11 +1987,12 @@ def source_search(
 ):
     """
     One page of cars for sale around a ZIP or a city and state, nearest first
-    unless `sort` says otherwise. Without `make`, every make. Paid plans only. One
-    paid Visor call. Never fetches rebates. The next page needs the same query
-    with the next `page`.
+    unless `sort` says otherwise. Without a location, the whole country, newest
+    listing first, and `radius` is ignored. Without `make`, every make. Paid plans
+    only. One paid Visor call. Never fetches rebates. The next page needs the same
+    query with the next `page`.
     """
-    if (model or trim) and not make:
+    if model and not make:
         raise RequestValidationError([
             {"type": "missing", "loc": ("query", "make"), "msg": "Field required", "input": None}])
     _source_check_location(zip, city, state)

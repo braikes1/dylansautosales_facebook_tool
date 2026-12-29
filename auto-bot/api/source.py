@@ -59,6 +59,7 @@ SORTS = {
     "recent": "days_on_market",  # no minus: Visor puts the newest listing first
 }
 DEFAULT_SORT = "nearest"
+SORT_WITHOUT_LOCATION = "recent"  # Visor refuses to sort by distance from nowhere
 CONDITIONS = {
     "new": "new",
     "used": "used,certified",  # Visor's "used" leaves certified cars out
@@ -268,7 +269,7 @@ def _msrp(inventory_type: Any, value: Any) -> Optional[float]:
 
 # ── search ───────────────────────────────────────────────────────────────────
 
-def search(user: str, *, near: Dict[str, Any], radius: int, page: int,
+def search(user: str, *, near: Optional[Dict[str, Any]], radius: int, page: int,
            make: Optional[str] = None, model: Optional[str] = None, trim: Optional[str] = None,
            year: Optional[int] = None, sort: str = DEFAULT_SORT,
            min_price: Optional[int] = None, max_price: Optional[int] = None,
@@ -278,13 +279,15 @@ def search(user: str, *, near: Dict[str, Any], radius: int, page: int,
     """
     One page of active listings. $0.002: no `include`, so no rebates here.
     No sort or filter here changes that price, and neither does leaving out make,
-    which searches every make. main.py refuses a model or trim without a make.
-    `near` is Visor's search origin: postal_code, or latitude and longitude.
+    which searches every make. main.py refuses a model without a make.
+    `near` is Visor's search origin: postal_code, or latitude and longitude. None
+    searches the whole country: no radius, and "nearest" becomes "recent".
     """
+    if near is None and sort == "nearest":
+        sort = SORT_WITHOUT_LOCATION
     params: Dict[str, Any] = {} if make is None else {"make": make.strip()}
     params.update({
-        **near,
-        "radius": radius,
+        **({} if near is None else {**near, "radius": radius}),
         "sort": SORTS[sort],
         "limit": PAGE_SIZE,
         "offset": (page - 1) * PAGE_SIZE,

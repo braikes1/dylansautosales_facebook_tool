@@ -532,13 +532,14 @@ memory for 24 hours. Responses are sent with `Cache-Control: no-store`.
 | Query | Required | Rule |
 | - | - | - |
 | `make` | no | one value, no commas, up to 60 characters. Leave it out to search every make; blank is a 422 |
-| `zip` | this, or `city` and `state` | 5 digits |
-| `city`, `state` | these, or `zip` | city up to 60 characters; 2-letter state. Sending both ways is a 422 |
-| `model`, `trim` | no | need `make`, or it is a 422. Same rule as `make`; leave out rather than sending blank. Hybrids can be separate models |
+| `zip` | no | 5 digits. Leave out `zip`, `city` and `state` to search the whole country; blank is a 422 |
+| `city`, `state` | no | city up to 60 characters; 2-letter state. One without the other is a 422, and so is sending them with `zip` |
+| `model` | no | needs `make`, or it is a 422. Same rule as `make`; leave out rather than sending blank. Hybrids can be separate models |
+| `trim` | no | works without `make`. Same rule as `make`; leave out rather than sending blank |
 | `year` | no | 1900 to 2100 |
-| `radius` | no | miles, 1 to 500, default 50 |
+| `radius` | no | miles, 1 to 500, default 50. Ignored without a location |
 | `page` | no | 1 to 5, default 1; 100 cars a page |
-| `sort` | no | one value from the sort table below, default `nearest` |
+| `sort` | no | one value from the sort table below, default `nearest`, or `recent` without a location |
 | `min_price`, `max_price` | no | whole dollars, 0 to 10,000,000. Compared with `asking_price` |
 | `min_miles`, `max_miles` | no | whole miles, 0 to 10,000,000 |
 | `exterior_color`, `interior_color` | no | one of `Black`, `White`, `Silver`, `Gray`, `Red`, `Blue`, `Green`, `Yellow`, `Orange`, `Brown`, `Tan`, `Beige`, `Gold`, `Purple`, `Burgundy` |
@@ -552,7 +553,7 @@ sent twice, the last one is used.
 
 | `sort` | Order | Sent to Visor |
 | - | - | - |
-| `nearest` | nearest first | `distance` |
+| `nearest` | nearest first. Without a location it is the same as `recent` | `distance` |
 | `price_low` | price, low to high | `price` |
 | `price_high` | price, high to low | `-price` |
 | `miles_low` | lowest miles first | `miles` |
@@ -562,12 +563,20 @@ sent twice, the last one is used.
 
 - **Load more:** send the same query again with `page` set to `next_page`. The server remembers nothing, so
   leaving out a sort or filter changes the list. When the user changes one, start again at page 1.
-- **Cost:** no sort or filter changes the $0.002 price, and neither does leaving out `make`.
+- **Cost:** no sort or filter changes the $0.002 price, and neither does leaving out `make` or the location.
+- **Nationwide:** leave out `zip`, `city` and `state`, for example `?make=Ford&model=F-150`. Newest listing first,
+  `radius` ignored, `distance_miles` null on every car. Every other sort and filter works the same. Still 100 cars a
+  page, 500 at most. **A misspelled `zip` is ignored too**, so `?Zip=33331` searches the whole country.
+- **Trim without a make:** `?trim=Laramie` finds that trim in every make and model. Visor ignores case, spaces and
+  punctuation, but it needs the whole name: `Laramie` does not find `Laramie Longhorn`. For listings Visor calls
+  "legacy-source" the name must be exact. Common trims such as `SE` or `Limited` match many makes. `/source/suggest` does not recognize trims.
 - **Any make:** leave `make` out, for example `?zip=33331&max_miles=20000&min_price=18000&max_price=25000`. `year`
   works without it, and so does a location alone. A misspelled name is ignored, so `Make=toyota`, or `Model=Camry` with
   no make, searches every make. These lists are long, so the 500-car limit matters more: narrow the filters or the radius.
 - **Only search when a user asks.** Visor's terms forbid systematic sweeps that copy its multi-state or
-  cross-category inventory (API Agreement 2026-12-26, section 6.3(i)). Never loop this over places or prices.
+  cross-category inventory (API Agreement 2026-12-26, section 6.3(i)). A user's own nationwide search is not a sweep;
+  Visor's docs say "scheduled national or multi-state sweeps" need a signed order form. Never run searches on a
+  schedule, and never loop them over makes, trims, places or prices.
 - **Filters drop cars with unknown values.** `min_price` or `max_price` drops cars with no price, `min_miles` or
   `max_miles` cars with no mileage, and color, condition and drivetrain filters cars where that is unknown.
 - **Sorts drop nothing, but the end of a long list is out of reach.** Cars with no price, miles or discount come last
@@ -583,7 +592,7 @@ town, such as San Francisco, use their downtown ZIP's center). A city we don't h
 Edison, NJ are not in the Census places file: ask for a ZIP. After a city search there is no buyer ZIP,
 so `/source/cars/{listing_id}` returns rebates for a buyer near the dealer unless you ask for one.
 
-Active listings. Without `sort` and `condition`: nearest first, new and used together (see `inventory_type`:
+Active listings. Without `sort` and `condition`: nearest first (newest listing first without a location), new and used together (see `inventory_type`:
 `new`, `used`, `certified`).
 
 ```json
@@ -731,6 +740,11 @@ Visor's MSRP for a **new** car, in dollars, beside `asking_price`. Both endpoint
   does not correct misspellings.
 - Years and `new`, `used`, `certified` are skipped (`used 2022 camry`). When the whole text has no match, it answers for the longest start that
   does: `toyota camry se` gives the Camry, `toyota zzz` gives Toyota. So the text may say more than the answer.
+- **Makes always match**, even before Visor's names are loaded or when loading fails: the server has its own list of
+  about 60 (`KNOWN_MAKES`). Until the names are loaded, `ford`, `ford mustang` and `mustang ford` all give Ford with
+  `model` null, and `mustang` alone gives nothing. Once loaded, Visor's spelling is used, and a make Visor does not list
+  (no cars for sale) comes after the models, unless Visor's own list was cut short. A make's full name anywhere in the
+  text counts: `black ford` gives Ford, and `jetta ford` gives the Jetta, then Ford.
 - It covers the models of the 20 most listed makes, plus any make whose full model list (no `year`) someone
   opened in the last 24 hours. Other makes come back with `model` null, and so does a make Visor failed to
   answer for 3 times that day.
@@ -779,7 +793,10 @@ server reads today's facet count from Visor's `/v1/usage` (free) and takes the h
 can't be read, no facet call is made and `/source/options` returns 502.
 
 Loading the names for `/source/suggest` takes 21 calls ($0.063), once a day. A restart loads them again, but the
-loading always leaves 20 calls for people.
+loading always leaves 20 calls for people. So at the default of 50 it can use 30 a day: the second start in one UTC day
+loads only some models, and the third loads nothing until 00:00 UTC. The log then says `name loading stopped: 429
+source_options_limit`. That is this limit, not Visor's. Makes still match; models do not.
+A `SOURCE_OPTIONS_DAILY_LIMIT` of 20 or less gives the same line on every start.
 
 Two servers running at once, as in a deploy, can go up to 11 calls over between them. That is still under $0.20.
 

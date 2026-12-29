@@ -65,6 +65,20 @@ MAX_SUGGESTIONS = 10
 # The form has its own fields for these.
 _SKIPPED_WORD_RE = re.compile(r"(19|20)\d\d|new|used|certified|cpo")
 _ALIASES = {"chevy": "chevrolet", "vw": "volkswagen", "infinity": "infiniti"}
+_SHORT_MAKES = {"mercedes": "mercedesbenz", "benz": "mercedesbenz", "alfa": "alfaromeo",
+                "aston": "astonmartin", "rolls": "rollsroyce"}
+
+# Our own list, so that a make always matches, even when Visor's names cannot be
+# loaded. Roughly the best sellers first, then makes no longer sold new. Visor's
+# own spelling and order win once its list is loaded.
+KNOWN_MAKES = (
+    "Toyota", "Ford", "Chevrolet", "Honda", "Nissan", "Hyundai", "Kia", "Jeep", "GMC", "Subaru",
+    "Ram", "Tesla", "BMW", "Mazda", "Volkswagen", "Mercedes-Benz", "Lexus", "Dodge", "Buick",
+    "Audi", "Cadillac", "Chrysler", "Acura", "Volvo", "Land Rover", "Lincoln", "INFINITI",
+    "Porsche", "Genesis", "Mitsubishi", "MINI", "Rivian", "Jaguar", "Alfa Romeo", "FIAT",
+    "Maserati", "Polestar", "Lucid", "VinFast", "INEOS", "Bentley", "Ferrari", "Lamborghini",
+    "Aston Martin", "Rolls-Royce", "McLaren", "Lotus", "Scion", "Pontiac", "Saturn", "Mercury",
+    "Hummer", "Saab", "Suzuki", "Oldsmobile", "Plymouth", "Isuzu", "smart", "Fisker", "Maybach")
 
 
 # ── the daily limit ──────────────────────────────────────────────────────────
@@ -377,7 +391,8 @@ def _same_name(typed: str, known: Names) -> Optional[str]:
 def suggest(text: str) -> Dict[str, Any]:
     """
     "toyota cam" or "camry" -> make and model, best first. Reads only the names
-    already in memory. `ready` is false while they are still being loaded.
+    already in memory. `ready` is false while they are still being loaded; until
+    then a make still matches, from KNOWN_MAKES.
     """
     ready = prepare_suggestions()
     typed = [_ALIASES.get(w, w) for w in words(text)]
@@ -385,24 +400,53 @@ def suggest(text: str) -> Dict[str, Any]:
 
     with _lock:
         top = _cached((None, None, None))
-        makes = [(make, make_words, _cached((None, make, None)))
-                 for make, make_words in zip(top.names, top.words)] if top else []
-    found: List[Tuple[Any, str, Optional[str]]] = []
+        makes = [(make, make_words, _cached((None, make, None)), rank)
+                 for make, make_words, rank in _all_makes(top)]
+    found = _find(typed, makes) if len("".join(typed)) >= 2 else []
+    named = [] if found else _named_makes(typed, makes)
     # "toyota camry se" has no match, "toyota camry" does.
-    while not found and len("".join(typed)) >= 2:
+    while not found and len("".join(typed := typed[:-1])) >= 2:
         found = _find(typed, makes)
-        typed = typed[:-1]
     found.sort(key=lambda row: row[0])
+    if named:
+        # A make named in full anywhere ("mustang ford") is always offered. It replaces
+        # other makes that were only guessed, but never a model ("hummer ev pickup").
+        found = [row for row in found if row[2] or row[1] in named]
+        have = {row[1] for row in found}
+        added = [(None, make, None) for make in named if make not in have][:MAX_SUGGESTIONS]
+        found = found[:MAX_SUGGESTIONS - len(added)] + added
     return {"suggestions": [{"make": make, "model": model}
                             for _, make, model in found[:MAX_SUGGESTIONS]],
             "ready": ready}
 
 
-def _find(typed: List[str], makes: List[Tuple[str, Tuple[str, ...], Optional[Names]]]
-          ) -> List[Tuple[Any, str, Optional[str]]]:
+def _all_makes(top: Optional[Names]) -> List[Tuple[str, Tuple[str, ...], int]]:
+    """
+    Visor's makes, if loaded, then any of KNOWN_MAKES it did not list, each with
+    its place in the results. Makes come before models (0), except one that is not
+    in Visor's full list: it has no cars for sale, so it comes after them (4).
+    """
+    makes = [(make, make_words, 0) for make, make_words in zip(top.names, top.words)] if top else []
+    listed = {make_words[-1] for _, make_words, _ in makes}
+    rank = 4 if makes and not top.truncated else 0
+    known = ((make, _search_words(make), rank) for make in KNOWN_MAKES)
+    return makes + [row for row in known if row[1][-1] not in listed]
+
+
+_Make = Tuple[str, Tuple[str, ...], Optional[Names], int]
+
+
+def _named_makes(typed: List[str], makes: List[_Make]) -> List[str]:
+    """Makes named in full somewhere in the text: "black ford", "escalade cadillac"."""
+    runs = {"".join(typed[i:i + n]) for i in range(len(typed)) for n in (1, 2, 3)}
+    runs |= {_SHORT_MAKES[run] for run in runs if run in _SHORT_MAKES}
+    return [make for make, make_words, _, _ in makes if make_words[-1] in runs]
+
+
+def _find(typed: List[str], makes: List[_Make]) -> List[Tuple[Any, str, Optional[str]]]:
     """(sort key, make, model) for every match. The make alone has model None."""
     found: List[Tuple[Any, str, Optional[str]]] = []
-    for make_order, (make, make_words, names) in enumerate(makes):
+    for make_order, (make, make_words, names, rank) in enumerate(makes):
         # What can be left for the model once some words name the make. They come
         # first or last: "toyota cam", "camry toyota", "camry".
         rests = [typed]
@@ -412,7 +456,7 @@ def _find(typed: List[str], makes: List[Tuple[str, Tuple[str, ...], Optional[Nam
             if i < len(typed) and _match(typed[i:], make_words):
                 rests.append(typed[:i])
         if [] in rests:
-            found.append(((0, make_order, 0), make, None))
+            found.append(((rank, make_order, 0), make, None))
         models = zip(names.names, names.words) if names else ()
         for model_order, (model, model_words) in enumerate(models):
             best = min((_match(rest, model_words) or 9 if rest else 2 for rest in rests))
@@ -490,9 +534,11 @@ def _fill_index() -> None:
         return
     except Exception as e:
         # Out of budget, or Visor is failing. What is loaded stays usable, and a
-        # later suggest() carries on from here.
+        # later suggest() carries on from here. A 429 here is always our own daily
+        # limit, reached by a few restarts in one day; Visor's 429 arrives as 503.
         status = e.status_code if isinstance(e, HTTPException) else type(e).__name__
-        print(f"[source] name loading stopped: {status}", flush=True)
+        code = source._dict(getattr(e, "detail", None)).get("code", "")
+        print(f"[source] name loading stopped: {status} {code}".rstrip(), flush=True)
         with _lock:
             _index_retry_at = time.monotonic() + PAUSE_SECONDS
             if make and status not in (429, 503):
