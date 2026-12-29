@@ -14,6 +14,7 @@
 #     logged, because some `requests` errors quote the header value.
 #   - No price is ever calculated here. A price after rebates is Visor's own
 #     number, passed through only when Visor marks it "computed".
+#   - MSRP is its own field, for new cars only. It never fills in asking_price.
 #   - Responses are built field by field. Never pass a Visor object through
 #     whole: it carries estimated fees and lease payment / residual / money
 #     factor figures that must not reach the app.
@@ -43,7 +44,7 @@ VISOR_TIMEOUT_SECONDS = 20
 PAGE_SIZE = 100  # Visor's maximum
 MAX_PAGE = 5
 
-SEARCH_FIELDS = ("id,vin,year,make,model,trim,price,miles,inventory_type,"
+SEARCH_FIELDS = ("id,vin,year,make,model,trim,price,msrp,miles,inventory_type,"
                  "dealer_name,city,state,distance_miles,last_checked_at")
 
 # What the app may send, and what Visor calls it. Checked against
@@ -255,6 +256,16 @@ def _web_url(value: Any) -> Optional[str]:
     return None
 
 
+def _msrp(inventory_type: Any, value: Any) -> Optional[float]:
+    """
+    Visor's MSRP, for a new car only. Visor also knows what a used or certified
+    car cost when new; that is not sent. Zero counts as not known.
+    """
+    if inventory_type == "new" and isinstance(value, (int, float)) and value > 0:
+        return value
+    return None
+
+
 # ── search ───────────────────────────────────────────────────────────────────
 
 def search(user: str, *, near: Dict[str, Any], radius: int, page: int,
@@ -323,6 +334,7 @@ def _search_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "listing_id": row.get("id"),
         **_pick(row, "vin", "year", "make", "model", "trim", "miles", "inventory_type"),
         "asking_price": row.get("price"),
+        "msrp": _msrp(row.get("inventory_type"), row.get("msrp")),
         **_pick(row, "dealer_name", "city", "state", "distance_miles"),
         "last_checked_at": _utc_iso(row.get("last_checked_at")),
     }
@@ -355,6 +367,9 @@ def car_detail(user: str, listing_id: str, zip_code: Optional[str] = None) -> Di
         **_pick(data, "vin", "status", "inventory_type", "miles", "stock_number"),
         **_pick(build, "year", "make", "model", "trim"),
         "asking_price": data.get("price"),
+        # This endpoint has no `msrp` of its own, only the build's. Its
+        # base_msrp leaves out options, so it never stands in.
+        "msrp": _msrp(data.get("inventory_type"), build.get("combined_msrp")),
         "last_checked_at": _utc_iso(data.get("last_checked_at")),
         "dealer_listing_url": _web_url(data.get("vdp_url")),
         "dealer": _pick(_dict(data.get("dealer")), "name", "city", "state", "postal_code", "phone"),

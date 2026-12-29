@@ -592,7 +592,7 @@ Active listings. Without `sort` and `condition`: nearest first, new and used tog
   "cars": [{
     "listing_id": "d39712b4...", "vin": "4T1DAACK2TU371283",
     "year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
-    "miles": 0, "inventory_type": "new", "asking_price": 34919,
+    "miles": 0, "inventory_type": "new", "asking_price": 34919, "msrp": 35500,
     "dealer_name": "...", "city": "Davie", "state": "FL", "distance_miles": 4.2,
     "last_checked_at": "2026-12-22T01:10:36Z"
   }],
@@ -618,7 +618,7 @@ buyer near the dealer.
     "listing_id": "...", "requested_listing_id": null, "vin": "...",
     "status": "active", "inventory_type": "new", "miles": 5, "stock_number": "264856",
     "year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
-    "asking_price": 34000, "last_checked_at": "2026-12-22T01:10:36Z",
+    "asking_price": 34000, "msrp": 35750, "last_checked_at": "2026-12-22T01:10:36Z",
     "dealer_listing_url": "https://...",
     "dealer": {"name": "...", "city": "...", "state": "FL", "postal_code": "33331", "phone": "..."},
     "fee_disclosure": "itemized", "price_breakdown_reconciles": true,
@@ -675,6 +675,21 @@ Rules for clients:
   same car's newer listing.
 - Show `last_checked_at` with the price (Visor's terms require a freshness date).
 - Estimated dealer fees and lease payments, residuals and money factors are never returned.
+
+### `msrp` (search and car detail)
+
+Visor's MSRP for a **new** car, in dollars, beside `asking_price`. Both endpoints always send the key.
+
+- Null for `used` and `certified` cars, when `inventory_type` is anything but `new`, and when Visor has no figure.
+- It is not a price the dealer asks. Never show it as one, and never use it when `asking_price` is null.
+  The server does not subtract one from the other.
+- **The two endpoints can differ for the same car**, and one can be null when the other is not. Visor has two figures:
+  - search sends its `msrp`: the best figure it knows for the window sticker total, taken from the car's sticker,
+    the dealer's listing or Visor's catalog;
+  - car detail has no such field, so it sends `vehicle.build.combined_msrp`: base MSRP plus installed options.
+    Visor does not say whether this includes the destination charge, so it may be below the window sticker.
+- Cost: none. Checked in Visor's spec (`/v1/openapi.json`) on 2026-12-29: extra `fields` do not change what a
+  search costs, and `combined_msrp` is part of every car detail answer, so neither billing class changes.
 
 ### `GET /source/options` (names for the form; does not use up searches)
 

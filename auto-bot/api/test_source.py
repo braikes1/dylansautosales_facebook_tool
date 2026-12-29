@@ -61,7 +61,8 @@ def _answer(body=None, status=200):
 def _search_body(rows=None, next_offset=None, total=1):
     rows = rows if rows is not None else [{
         "id": CAR_ID, "vin": "4T1DAACK2TU371283", "year": 2026, "make": "Toyota",
-        "model": "Camry", "trim": "SE", "price": 34919, "miles": 0, "inventory_type": "new",
+        "model": "Camry", "trim": "SE", "price": 34919, "msrp": 35500, "miles": 0,
+        "inventory_type": "new",
         "dealer_name": "Test Toyota", "city": "Davie", "state": "FL", "distance_miles": 4.2,
         "last_checked_at": "2026-12-22 01:10:36.424000",
         # Visor did not get asked for these; they must not leak if it sends them.
@@ -100,7 +101,8 @@ def _detail_body(**over):
         "last_checked_at": "2026-12-22 01:10:36.424000",
         "dealer": {"name": "Test Toyota", "city": "Davie", "state": "FL",
                    "postal_code": "33331", "phone": "555-0100"},
-        "vehicle": {"build": {"year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE"}},
+        "vehicle": {"build": {"year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
+                              "base_msrp": 31000, "combined_msrp": 35750}},
         "pricing": {
             "fee_disclosure": "itemized", "estimated_fees": 777, "estimated_dealer_fees": 777,
             "incentives": 1000, "total": 35194, "total_before_incentives": 36194,
@@ -226,7 +228,8 @@ class TestSearch:
             "cars": [{
                 "listing_id": CAR_ID, "vin": "4T1DAACK2TU371283", "year": 2026,
                 "make": "Toyota", "model": "Camry", "trim": "SE", "miles": 0,
-                "inventory_type": "new", "asking_price": 34919, "dealer_name": "Test Toyota",
+                "inventory_type": "new", "asking_price": 34919, "msrp": 35500,
+                "dealer_name": "Test Toyota",
                 "city": "Davie", "state": "FL", "distance_miles": 4.2,
                 "last_checked_at": "2026-12-22T01:10:36Z"}],
             "page": 1, "page_size": 100, "total": 120, "next_page": 2, "unmatched": []}
@@ -281,7 +284,7 @@ class TestSearch:
 # Written out, not read from source.py, so a changed value fails here.
 TODAY = [("make", "toyota"), ("postal_code", "33331"), ("radius", 50), ("sort", "distance"),
          ("limit", 100), ("offset", 0),
-         ("fields", "id,vin,year,make,model,trim,price,miles,inventory_type,"
+         ("fields", "id,vin,year,make,model,trim,price,msrp,miles,inventory_type,"
                     "dealer_name,city,state,distance_miles,last_checked_at")]
 VISOR_COLORS = ["Black", "White", "Silver", "Gray", "Red", "Blue", "Green", "Yellow", "Orange",
                 "Brown", "Tan", "Beige", "Gold", "Purple", "Burgundy"]
@@ -521,7 +524,7 @@ class TestCar:
             "listing_id": CAR_ID, "requested_listing_id": "old-id", "vin": "4T1DAACK2TU371283",
             "status": "active", "inventory_type": "new", "miles": 5, "stock_number": "264856",
             "year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
-            "asking_price": 34000, "last_checked_at": "2026-12-22T01:10:36Z",
+            "asking_price": 34000, "msrp": 35750, "last_checked_at": "2026-12-22T01:10:36Z",
             "dealer_listing_url": "https://dealer.example/car",
             "dealer": {"name": "Test Toyota", "city": "Davie", "state": "FL",
                        "postal_code": "33331", "phone": "555-0100"},
@@ -593,6 +596,56 @@ class TestCar:
         resp, get = _call(f"/source/cars/{bad}")
         assert resp.status_code == 422
         get.assert_not_called()
+
+
+# ── MSRP ─────────────────────────────────────────────────────────────────────
+
+class TestMsrp:
+
+    def _row(self, **over):
+        row = {"id": CAR_ID, "inventory_type": "new", "price": 34919, "msrp": 35500, **over}
+        resp, _ = _call(SEARCH, _answer(_search_body([row])))
+        return resp.json()["cars"][0]
+
+    def _car(self, build=None, **over):
+        build = {"base_msrp": 31000, "combined_msrp": 35750} if build is None else build
+        resp, _ = _call(CAR, _answer(_detail_body(vehicle={"build": build}, **over)))
+        return resp.json()["car"]
+
+    @pytest.mark.parametrize("inventory_type", ["used", "certified", "New", "", None])
+    def test_only_new_cars_have_an_msrp(self, inventory_type):
+        for car in (self._row(inventory_type=inventory_type),
+                    self._car(inventory_type=inventory_type)):
+            assert "msrp" in car and car["msrp"] is None
+
+    @pytest.mark.parametrize("value", [None, 0, -1, "35500"])
+    def test_no_usable_figure_is_none(self, value):
+        assert self._row(msrp=value)["msrp"] is None
+        assert self._car(build={"combined_msrp": value})["msrp"] is None
+
+    def test_left_out_by_visor_is_none(self):
+        resp, _ = _call(SEARCH, _answer(_search_body([{"id": "a", "inventory_type": "new"}])))
+        assert resp.json()["cars"][0]["msrp"] is None
+        assert self._car(build={})["msrp"] is None
+
+    def test_msrp_never_becomes_the_asking_price(self):
+        for car in (self._row(price=None), self._car(price=None)):
+            assert car["asking_price"] is None
+            assert car["msrp"] is not None
+
+    def test_dealer_msrp_never_stands_in(self):
+        assert self._row(msrp=None, dealer_msrp=36000)["msrp"] is None
+
+    def test_base_msrp_never_stands_in(self):
+        assert self._car(build={"base_msrp": 31000, "combined_msrp": None})["msrp"] is None
+
+    def test_the_figure_is_visors_own(self):
+        assert self._row(msrp=35500.5, price=1)["msrp"] == 35500.5
+        assert self._car(price=1)["msrp"] == 35750
+
+    def test_other_msrp_figures_are_not_sent(self):
+        car = self._row(dealer_msrp=36000, base_msrp=31000, msrp_source="catalog")
+        assert not {"dealer_msrp", "base_msrp", "msrp_source"} & set(car)
 
 
 # ── flags ────────────────────────────────────────────────────────────────────
