@@ -267,6 +267,101 @@ class TestSearch:
         get.assert_not_called()
 
 
+# ── search: sort and filters ─────────────────────────────────────────────────
+
+# Written out, not read from source.py, so a changed value fails here.
+TODAY = [("make", "toyota"), ("postal_code", "33331"), ("radius", 50), ("sort", "distance"),
+         ("limit", 100), ("offset", 0),
+         ("fields", "id,vin,year,make,model,trim,price,miles,inventory_type,"
+                    "dealer_name,city,state,distance_miles,last_checked_at")]
+VISOR_COLORS = ["Black", "White", "Silver", "Gray", "Red", "Blue", "Green", "Yellow", "Orange",
+                "Brown", "Tan", "Beige", "Gold", "Purple", "Burgundy"]
+ALL_FILTERS = ("&sort=price_low&min_price=10000&max_price=30000&min_miles=5&max_miles=60000"
+               "&exterior_color=Black&interior_color=Tan&condition=used&drivetrain=4WD")
+
+
+class TestSortAndFilters:
+
+    def _sent(self, extra=""):
+        resp, get = _call(SEARCH + extra, _answer(_search_body()))
+        assert resp.status_code == 200, resp.text
+        get.assert_called_once()
+        return get.call_args.kwargs["params"]
+
+    def test_nothing_new_sends_exactly_what_it_did_before(self):
+        assert list(self._sent().items()) == TODAY  # order too
+
+    @pytest.mark.parametrize("sort,visor", [
+        ("nearest", "distance"), ("price_low", "price"), ("price_high", "-price"),
+        ("miles_low", "miles"), ("year_new", "-year"), ("discount", "discount"),
+        ("recent", "days_on_market")])
+    def test_sort_changes_only_the_sort(self, sort, visor):
+        assert self._sent(f"&sort={sort}") == {**dict(TODAY), "sort": visor}
+
+    @pytest.mark.parametrize("extra,added", [
+        ("&min_price=10000", {"min_price": 10000}),
+        ("&max_price=30000", {"max_price": 30000}),
+        ("&min_miles=5", {"min_mileage": 5}),
+        ("&max_miles=60000", {"max_mileage": 60000}),
+        ("&min_price=0&max_miles=0", {"min_price": 0, "max_mileage": 0}),  # 0 is a value
+        ("&min_price=20000&max_price=20000", {"min_price": 20000, "max_price": 20000}),
+        ("&condition=new", {"inventory_type": "new"}),
+        ("&condition=used", {"inventory_type": "used,certified"}),
+        ("&condition=certified", {"inventory_type": "certified"}),
+        *[(f"&drivetrain={x}", {"drivetrain": x}) for x in ("AWD", "4WD", "FWD", "RWD")],
+        *[(f"&exterior_color={x}", {"base_exterior_color": x}) for x in VISOR_COLORS],
+        *[(f"&interior_color={x}", {"base_interior_color": x}) for x in VISOR_COLORS],
+    ])
+    def test_each_filter_adds_only_itself(self, extra, added):
+        assert self._sent(extra) == {**dict(TODAY), **added}
+
+    def test_load_more_keeps_the_sort_and_every_filter(self):
+        first, second = self._sent(ALL_FILTERS), self._sent(ALL_FILTERS + "&page=2")
+        assert first == {
+            **dict(TODAY), "sort": "price", "min_price": 10000, "max_price": 30000,
+            "min_mileage": 5, "max_mileage": 60000, "base_exterior_color": "Black",
+            "base_interior_color": "Tan", "inventory_type": "used,certified", "drivetrain": "4WD"}
+        assert second == {**first, "offset": 100}
+
+    def test_works_with_a_city_search(self):
+        _, get = _call("/source/search?make=toyota&city=Miami&state=FL" + ALL_FILTERS,
+                       _answer(_search_body()))
+        params = get.call_args.kwargs["params"]
+        assert params["sort"] == "price"
+        assert params["max_mileage"] == 60000
+        assert "latitude" in params
+
+    def test_one_search_counts_once(self, monkeypatch):
+        monkeypatch.setenv("SOURCE_USER_DAILY_LIMIT", "1")
+        self._sent(ALL_FILTERS)
+        assert _call(SEARCH + ALL_FILTERS)[0].status_code == 429
+
+    @pytest.mark.parametrize("extra", [
+        "sort=price", "sort=-price", "sort=PRICE_LOW", "sort=", "sort=price_low,miles_low",
+        "min_price=-1", "max_price=-1", "min_price=abc", "min_price=", "max_price=10.5",
+        "max_price=10000001", "min_miles=-1", "max_miles=-1", "max_miles=many",
+        "max_miles=10000001",
+        "min_price=2&max_price=1", "min_miles=2&max_miles=1", "min_price=1&max_price=0",
+        "exterior_color=Midnight", "exterior_color=black", "exterior_color=Black,White",
+        "exterior_color=", "interior_color=Leather", "interior_color=",
+        "condition=cpo", "condition=used,certified", "condition=", "condition=New",
+        "drivetrain=awd", "drivetrain=2WD", "drivetrain=AWD,4WD", "drivetrain=",
+    ])
+    def test_bad_values_are_422_free_and_not_counted(self, monkeypatch, extra):
+        monkeypatch.setenv("SOURCE_USER_DAILY_LIMIT", "1")
+        resp, get = _call(f"{SEARCH}&{extra}")
+        assert resp.status_code == 422
+        get.assert_not_called()
+        assert _call(SEARCH, _answer(_search_body()))[0].status_code == 200
+
+    @pytest.mark.parametrize("name", ["price", "miles"])
+    def test_min_above_max_names_the_field(self, name):
+        resp, _ = _call(f"{SEARCH}&min_{name}=2&max_{name}=1")
+        error = resp.json()["detail"][0]
+        assert error["loc"] == ["query", f"min_{name}"]
+        assert error["msg"] == f"min_{name} cannot be more than max_{name}"
+
+
 # ── one car ──────────────────────────────────────────────────────────────────
 
 class TestCar:

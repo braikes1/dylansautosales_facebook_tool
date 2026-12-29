@@ -45,6 +45,30 @@ MAX_PAGE = 5
 SEARCH_FIELDS = ("id,vin,year,make,model,trim,price,miles,inventory_type,"
                  "dealer_name,city,state,distance_miles,last_checked_at")
 
+# What the app may send, and what Visor calls it. Checked against
+# https://api.visor.vin/v1/openapi.json on 2026-12-29. main.py refuses anything else.
+SORTS = {
+    "nearest": "distance",
+    "price_low": "price",
+    "price_high": "-price",
+    "miles_low": "miles",
+    "year_new": "-year",
+    "discount": "discount",  # no minus: Visor puts the best discount first
+    "recent": "days_on_market",  # no minus: Visor puts the newest listing first
+}
+DEFAULT_SORT = "nearest"
+CONDITIONS = {
+    "new": "new",
+    "used": "used,certified",  # Visor's "used" leaves certified cars out
+    "certified": "certified",
+}
+DRIVETRAINS = ("AWD", "4WD", "FWD", "RWD")
+COLORS = ("Black", "White", "Silver", "Gray", "Red", "Blue", "Green", "Yellow", "Orange",
+          "Brown", "Tan", "Beige", "Gold", "Purple", "Burgundy")
+# Visor states no maximum. These only stop nonsense from using up a search.
+PRICE_LIMIT = 10_000_000
+MILES_LIMIT = 10_000_000
+
 DEFAULT_USER_DAILY_LIMIT = 50
 DEFAULT_GLOBAL_DAILY_LIMIT = 500
 
@@ -234,16 +258,21 @@ def _web_url(value: Any) -> Optional[str]:
 
 def search(user: str, *, make: str, near: Dict[str, Any], radius: int, page: int,
            model: Optional[str] = None, trim: Optional[str] = None,
-           year: Optional[int] = None) -> Dict[str, Any]:
+           year: Optional[int] = None, sort: str = DEFAULT_SORT,
+           min_price: Optional[int] = None, max_price: Optional[int] = None,
+           min_miles: Optional[int] = None, max_miles: Optional[int] = None,
+           exterior_color: Optional[str] = None, interior_color: Optional[str] = None,
+           condition: Optional[str] = None, drivetrain: Optional[str] = None) -> Dict[str, Any]:
     """
     One page of active listings. $0.002: no `include`, so no rebates here.
+    No sort or filter here changes that price.
     `near` is Visor's search origin: postal_code, or latitude and longitude.
     """
     params: Dict[str, Any] = {
         "make": make.strip(),
         **near,
         "radius": radius,
-        "sort": "distance",
+        "sort": SORTS[sort],
         "limit": PAGE_SIZE,
         "offset": (page - 1) * PAGE_SIZE,
         "fields": SEARCH_FIELDS,
@@ -254,6 +283,18 @@ def search(user: str, *, make: str, near: Dict[str, Any], radius: int, page: int
         params["trim"] = trim.strip()
     if year is not None:
         params["year"] = year
+    # Each of these leaves out cars whose value Visor does not know.
+    filters = {
+        "min_price": min_price,
+        "max_price": max_price,
+        "min_mileage": min_miles,
+        "max_mileage": max_miles,
+        "base_exterior_color": exterior_color,
+        "base_interior_color": interior_color,
+        "inventory_type": CONDITIONS[condition] if condition else None,
+        "drivetrain": drivetrain,
+    }
+    params.update({name: value for name, value in filters.items() if value is not None})
 
     body = _visor_get("/listings", params, lambda: limiter.take(user))
     if not isinstance(body.get("data"), list):

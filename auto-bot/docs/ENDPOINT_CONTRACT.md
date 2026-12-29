@@ -538,6 +538,39 @@ memory for 24 hours. Responses are sent with `Cache-Control: no-store`.
 | `year` | no | 1900 to 2100 |
 | `radius` | no | miles, 1 to 500, default 50 |
 | `page` | no | 1 to 5, default 1; 100 cars a page |
+| `sort` | no | one value from the sort table below, default `nearest` |
+| `min_price`, `max_price` | no | whole dollars, 0 to 10,000,000. Compared with `asking_price` |
+| `min_miles`, `max_miles` | no | whole miles, 0 to 10,000,000 |
+| `exterior_color`, `interior_color` | no | one of `Black`, `White`, `Silver`, `Gray`, `Red`, `Blue`, `Green`, `Yellow`, `Orange`, `Brown`, `Tan`, `Beige`, `Gold`, `Purple`, `Burgundy` |
+| `condition` | no | `new`, `used` (includes certified) or `certified` |
+| `drivetrain` | no | `AWD`, `4WD`, `FWD` or `RWD` |
+
+The new values are case-sensitive, one per parameter. For "any", leave the parameter out; blank is a 422. A
+minimum above its maximum is a 422. Bad values cost nothing. **Names must be exact:** a name not in this table, such as
+`max_mileage` or `inventory_type`, is ignored, and the search runs, and is paid for, without it. If a parameter is
+sent twice, the last one is used.
+
+| `sort` | Order | Sent to Visor |
+| - | - | - |
+| `nearest` | nearest first | `distance` |
+| `price_low` | price, low to high | `price` |
+| `price_high` | price, high to low | `-price` |
+| `miles_low` | lowest miles first | `miles` |
+| `year_new` | newest model year first | `-year` |
+| `discount` | biggest discount off MSRP first | `discount` |
+| `recent` | newest listing first, by days on the market | `days_on_market` |
+
+- **Load more:** send the same query again with `page` set to `next_page`. The server remembers nothing, so
+  leaving out a sort or filter changes the list. When the user changes one, start again at page 1.
+- **Cost:** no sort or filter changes the $0.002 price.
+- **Filters drop cars with unknown values.** `min_price` or `max_price` drops cars with no price, `min_miles` or
+  `max_miles` cars with no mileage, and color, condition and drivetrain filters cars where that is unknown.
+- **Sorts drop nothing, but the end of a long list is out of reach.** Cars with no price, miles or discount come last
+  in those sorts, in both directions. Pages stop at 500 cars, so in a bigger search those cars never show.
+- `discount` compares MSRP with the price including dealer fees. Visor does not limit it to new cars, so used cars
+  may be mixed in. Send `condition=new` with it to compare new cars only.
+- Visor files tan cars for sale under Beige and burgundy ones under Red. So `Tan` should find the same cars as
+  `Beige`, and `Burgundy` the same as `Red`. Better to offer only "Beige / Tan" and "Red / Burgundy".
 
 A city is searched from its center point (US Census Gazetteer; seven cities whose official center is far from
 town, such as San Francisco, use their downtown ZIP's center). A city we don't have is a 422 with
@@ -545,7 +578,8 @@ town, such as San Francisco, use their downtown ZIP's center). A city we don't h
 Edison, NJ are not in the Census places file: ask for a ZIP. After a city search there is no buyer ZIP,
 so `/source/cars/{listing_id}` returns rebates for a buyer near the dealer unless you ask for one.
 
-Active listings, nearest first, new and used together (see `inventory_type`: `new`, `used`, `certified`).
+Active listings. Without `sort` and `condition`: nearest first, new and used together (see `inventory_type`:
+`new`, `used`, `certified`).
 
 ```json
 {

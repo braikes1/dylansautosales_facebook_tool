@@ -15,6 +15,13 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier, in_house}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
+## Source: sort and filters (SOURCE-API, 2026-12-29): branch `source-filters`, not merged or deployed
+
+`GET /source/search` also takes `sort`, `min_price`, `max_price`, `min_miles`, `max_miles`, `exterior_color`,
+`interior_color`, `condition` and `drivetrain`. All optional; without them the request to Visor is unchanged. Still one
+$0.002 call. Values and what each filter leaves out: `docs/ENDPOINT_CONTRACT.md` section 6. Names checked against
+Visor's OpenAPI spec on 2026-12-29. Not yet run against the real Visor API.
+
 ## State tax rules data (TAX-50-RULES, 2026-12-26): branch `tax-50-rules`, not merged
 
 `api/data/state_tax_rules.json` holds car tax rules for the 50 states and DC, in effect January 1, 2027. Nothing in the
