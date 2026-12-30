@@ -38,3 +38,31 @@ that hid real models (`hummer ev pickup`). Its last check, 7,668 texts, lost no 
 - `/source/suggest` does not know trims: the app has to send `Laramie` as `trim`.
 
 **Next task:** let the app search without a location and with a trim alone, then try one real search ($0.002).
+
+## Added later the same day: colors
+
+**What changed:** `/source/search` and `/source/cars/{listing_id}` send `exterior_color` and `interior_color`. Edits to
+`api/source.py`, `api/test_source.py`, contract section 6 and STATE.md.
+
+**Verify output**
+```
+api/test_source.py + test_source_options.py    549 passed (46 new)
+all api tests                                  1185 passed, 1 skipped, 2 failed, 14 errors (the same ones as above)
+```
+A second agent checked the first version: 60,000 faked Visor answers, old code against new, differed only in the two
+colors, and the cost claim holds. Fixed after its report: more "not known" wordings become null, a broken character in a
+color no longer gives a 500, tests for the 7 wrong changes the tests had missed, and one contract claim that went
+further than the spec. It did not check these fixes; the tests do.
+
+**Decisions**
+- No extra cost, checked in Visor's public spec (downloaded without the key, not billed). Search: "extra fields do not
+  change request pricing". Car detail: both colors are required fields of `vehicle.build`, in every answer.
+- The names are Visor's own (`Dark Cosmos`). Its color groups (`Blue`) never fill in for a missing name and are not sent.
+- Text that only says the color is not known (`Unknown`, `N/A`, `Not Listed`, `Contact Dealer`) is sent as null. The list
+  is ours: Visor's spec names no such text. `Other` is passed through.
+
+**Needs review**
+- Never run against the real Visor API, so how often a color is missing is not known.
+- The color filters take groups, not these names: `exterior_color=Dark Cosmos` is a 422.
+- Older weaknesses the agent found, not changed: a broken character in `make`, a list or object as a line item's
+  `placement`, or a `last_checked_at` in the year 1 gives a 500.

@@ -63,6 +63,7 @@ def _search_body(rows=None, next_offset=None, total=1):
         "id": CAR_ID, "vin": "4T1DAACK2TU371283", "year": 2026, "make": "Toyota",
         "model": "Camry", "trim": "SE", "price": 34919, "msrp": 35500, "miles": 0,
         "inventory_type": "new",
+        "exterior_color": "Dark Cosmos", "interior_color": "Black SofTex",
         "dealer_name": "Test Toyota", "city": "Davie", "state": "FL", "distance_miles": 4.2,
         "last_checked_at": "2026-12-22 01:10:36.424000",
         # Visor did not get asked for these; they must not leak if it sends them.
@@ -102,6 +103,8 @@ def _detail_body(**over):
         "dealer": {"name": "Test Toyota", "city": "Davie", "state": "FL",
                    "postal_code": "33331", "phone": "555-0100"},
         "vehicle": {"build": {"year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
+                              "exterior_color": "Dark Cosmos", "interior_color": "Black SofTex",
+                              "base_exterior_color": "Blue", "base_interior_color": "Black",
                               "base_msrp": 31000, "combined_msrp": 35750}},
         "pricing": {
             "fee_disclosure": "itemized", "estimated_fees": 777, "estimated_dealer_fees": 777,
@@ -228,7 +231,9 @@ class TestSearch:
             "cars": [{
                 "listing_id": CAR_ID, "vin": "4T1DAACK2TU371283", "year": 2026,
                 "make": "Toyota", "model": "Camry", "trim": "SE", "miles": 0,
-                "inventory_type": "new", "asking_price": 34919, "msrp": 35500,
+                "inventory_type": "new",
+                "exterior_color": "Dark Cosmos", "interior_color": "Black SofTex",
+                "asking_price": 34919, "msrp": 35500,
                 "dealer_name": "Test Toyota",
                 "city": "Davie", "state": "FL", "distance_miles": 4.2,
                 "last_checked_at": "2026-12-22T01:10:36Z"}],
@@ -284,6 +289,7 @@ class TestSearch:
 TODAY = [("make", "toyota"), ("postal_code", "33331"), ("radius", 50), ("sort", "distance"),
          ("limit", 100), ("offset", 0),
          ("fields", "id,vin,year,make,model,trim,price,msrp,miles,inventory_type,"
+                    "exterior_color,interior_color,"
                     "dealer_name,city,state,distance_miles,last_checked_at")]
 VISOR_COLORS = ["Black", "White", "Silver", "Gray", "Red", "Blue", "Green", "Yellow", "Orange",
                 "Brown", "Tan", "Beige", "Gold", "Purple", "Burgundy"]
@@ -594,6 +600,7 @@ class TestCar:
             "listing_id": CAR_ID, "requested_listing_id": "old-id", "vin": "4T1DAACK2TU371283",
             "status": "active", "inventory_type": "new", "miles": 5, "stock_number": "264856",
             "year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
+            "exterior_color": "Dark Cosmos", "interior_color": "Black SofTex",
             "asking_price": 34000, "msrp": 35750, "last_checked_at": "2026-12-22T01:10:36Z",
             "dealer_listing_url": "https://dealer.example/car",
             "dealer": {"name": "Test Toyota", "city": "Davie", "state": "FL",
@@ -716,6 +723,81 @@ class TestMsrp:
     def test_other_msrp_figures_are_not_sent(self):
         car = self._row(dealer_msrp=36000, base_msrp=31000, msrp_source="catalog")
         assert not {"dealer_msrp", "base_msrp", "msrp_source"} & set(car)
+
+
+# ── colors ───────────────────────────────────────────────────────────────────
+
+class TestColors:
+
+    def _both(self, **colors):
+        """The same colors through search and through car detail."""
+        search, _ = _call(SEARCH, _answer(_search_body([{"id": CAR_ID, **colors}])))
+        detail, _ = _call(CAR, _answer(_detail_body(vehicle={"build": colors})))
+        return [search.json()["cars"][0], detail.json()["car"]]
+
+    def test_the_names_are_visors_own(self):
+        for car in self._both(exterior_color=" Magnetic Grey Metallic ", interior_color="Espresso, Natural Leather"):
+            assert car["exterior_color"] == "Magnetic Grey Metallic"
+            assert car["interior_color"] == "Espresso, Natural Leather"
+
+    @pytest.mark.parametrize("value", [
+        None, "", "  ", "-", "Unknown", "UNKNOWN", "N/A", "n/a", "None", "Not Specified",
+        "not_available", "NA", "null", "TBD", "Unspecified", "Unknown Color", "Color: Unknown",
+        "Unknown / Unknown", "Not Listed", "Not Provided", "Unavailable", "To Be Determined",
+        "Call for color", "Contact Dealer", "Black\ud800", 0, 7, ["Black"], {"name": "Black"}])
+    def test_not_known_is_none(self, value):
+        for car in self._both(exterior_color=value, interior_color=value):
+            assert car["exterior_color"] is None
+            assert car["interior_color"] is None
+
+    @pytest.mark.parametrize("name", [
+        "Unknown Pleasures Black", "Null Grey", "NA Red", "TBD Blue", "Missing Link Green",
+        "\u9ed1\u8272", "\u00c9b\u00e8ne", "Black/Red", "1G3"])
+    def test_real_names_are_kept(self, name):
+        for car in self._both(exterior_color=name, interior_color=name):
+            assert car["exterior_color"] == car["interior_color"] == name
+
+    def test_detail_reads_only_the_build(self):
+        resp, _ = _call(CAR, _answer(_detail_body(
+            vehicle={"build": {}, "exterior_color": "Red", "interior_color": "Red"},
+            exterior_color="Blue", interior_color="Black")))
+        car = resp.json()["car"]
+        assert car["exterior_color"] is None and car["interior_color"] is None
+
+    def test_left_out_by_visor_is_none(self):
+        for car in self._both():
+            assert "exterior_color" in car and car["exterior_color"] is None
+            assert "interior_color" in car and car["interior_color"] is None
+
+    def test_car_without_a_build_is_none(self):
+        resp, _ = _call(CAR, _answer(_detail_body(vehicle=None)))
+        assert resp.json()["car"]["exterior_color"] is None
+        assert resp.json()["car"]["interior_color"] is None
+
+    def test_one_color_never_stands_in_for_the_other(self):
+        for car in self._both(exterior_color="Ice Cap"):
+            assert (car["exterior_color"], car["interior_color"]) == ("Ice Cap", None)
+        for car in self._both(interior_color="Boulder"):
+            assert (car["exterior_color"], car["interior_color"]) == (None, "Boulder")
+
+    def test_color_groups_never_stand_in_and_are_not_sent(self):
+        for car in self._both(base_exterior_color="Blue", base_interior_color="Black"):
+            assert car["exterior_color"] is None and car["interior_color"] is None
+            assert not {"base_exterior_color", "base_interior_color"} & set(car)
+
+    def test_the_color_searched_for_never_stands_in(self):
+        resp, _ = _call(SEARCH + "&exterior_color=Blue&interior_color=Black",
+                        _answer(_search_body([{"id": CAR_ID}])))
+        car = resp.json()["cars"][0]
+        assert car["exterior_color"] is None and car["interior_color"] is None
+
+    def test_neither_call_asks_for_a_paid_extra(self):
+        _, get = _call(SEARCH, _answer(_search_body()))
+        get.assert_called_once()
+        assert "include" not in get.call_args.kwargs["params"]
+        _, get = _call(CAR, _answer(_detail_body()))
+        get.assert_called_once()
+        assert get.call_args.kwargs["params"] == {"include": "incentives"}
 
 
 # ── flags ────────────────────────────────────────────────────────────────────

@@ -15,6 +15,8 @@
 #   - No price is ever calculated here. A price after rebates is Visor's own
 #     number, passed through only when Visor marks it "computed".
 #   - MSRP is its own field, for new cars only. It never fills in asking_price.
+#   - Colors are the names Visor has for that car. None when it has none, never
+#     filled in from its color groups or anything else.
 #   - Responses are built field by field. Never pass a Visor object through
 #     whole: it carries estimated fees and lease payment / residual / money
 #     factor figures that must not reach the app.
@@ -45,6 +47,7 @@ PAGE_SIZE = 100  # Visor's maximum
 MAX_PAGE = 5
 
 SEARCH_FIELDS = ("id,vin,year,make,model,trim,price,msrp,miles,inventory_type,"
+                 "exterior_color,interior_color,"
                  "dealer_name,city,state,distance_miles,last_checked_at")
 
 # What the app may send, and what Visor calls it. Checked against
@@ -267,6 +270,32 @@ def _msrp(inventory_type: Any, value: Any) -> Optional[float]:
     return None
 
 
+# Text that says the color is not known, once case and punctuation are gone. Only
+# the whole text counts: a real name may hold one of these words.
+_NO_COLOR = {
+    "", "n a", "na", "n a n a", "nan", "none", "null", "undefined", "missing",
+    "unk", "unknown", "unknown unknown", "unknown color", "color unknown",
+    "unspecified", "unspecified color", "unavailable", "unlisted",
+    "not specified", "not available", "not listed", "not provided", "not applicable",
+    "not stated", "not disclosed", "no color", "no data",
+    "tba", "tbd", "to be determined",
+    "call for color", "call dealer", "contact dealer", "see dealer",
+}
+
+
+def _color(value: Any) -> Optional[str]:
+    """The color's name as Visor has it, such as "Dark Cosmos", or None."""
+    if not isinstance(value, str) or re.sub(r"[\W_]+", " ", value).strip().lower() in _NO_COLOR:
+        return None
+    if re.search(r"[\ud800-\udfff]", value):  # half a character: cannot be sent as JSON
+        return None
+    return value.strip()
+
+
+def _colors(obj: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    return {name: _color(obj.get(name)) for name in ("exterior_color", "interior_color")}
+
+
 # ── search ───────────────────────────────────────────────────────────────────
 
 def search(user: str, *, near: Optional[Dict[str, Any]], radius: int, page: int,
@@ -336,6 +365,7 @@ def _search_row(row: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "listing_id": row.get("id"),
         **_pick(row, "vin", "year", "make", "model", "trim", "miles", "inventory_type"),
+        **_colors(row),
         "asking_price": row.get("price"),
         "msrp": _msrp(row.get("inventory_type"), row.get("msrp")),
         **_pick(row, "dealer_name", "city", "state", "distance_miles"),
@@ -369,6 +399,7 @@ def car_detail(user: str, listing_id: str, zip_code: Optional[str] = None) -> Di
         "requested_listing_id": data.get("requested_listing_id"),
         **_pick(data, "vin", "status", "inventory_type", "miles", "stock_number"),
         **_pick(build, "year", "make", "model", "trim"),
+        **_colors(build),
         "asking_price": data.get("price"),
         # This endpoint has no `msrp` of its own, only the build's. Its
         # base_msrp leaves out options, so it never stands in.

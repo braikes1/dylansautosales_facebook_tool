@@ -601,7 +601,9 @@ Active listings. Without `sort` and `condition`: nearest first (newest listing f
   "cars": [{
     "listing_id": "d39712b4...", "vin": "4T1DAACK2TU371283",
     "year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
-    "miles": 0, "inventory_type": "new", "asking_price": 34919, "msrp": 35500,
+    "miles": 0, "inventory_type": "new",
+    "exterior_color": "Dark Cosmos", "interior_color": "Black SofTex",
+    "asking_price": 34919, "msrp": 35500,
     "dealer_name": "...", "city": "Davie", "state": "FL", "distance_miles": 4.2,
     "last_checked_at": "2026-12-22T01:10:36Z"
   }],
@@ -627,6 +629,7 @@ buyer near the dealer.
     "listing_id": "...", "requested_listing_id": null, "vin": "...",
     "status": "active", "inventory_type": "new", "miles": 5, "stock_number": "264856",
     "year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
+    "exterior_color": "Dark Cosmos", "interior_color": "Black SofTex",
     "asking_price": 34000, "msrp": 35750, "last_checked_at": "2026-12-22T01:10:36Z",
     "dealer_listing_url": "https://...",
     "dealer": {"name": "...", "city": "...", "state": "FL", "postal_code": "33331", "phone": "..."},
@@ -699,6 +702,20 @@ Visor's MSRP for a **new** car, in dollars, beside `asking_price`. Both endpoint
     Visor does not say whether this includes the destination charge, so it may be below the window sticker.
 - Cost: none. Checked in Visor's spec (`/v1/openapi.json`) on 2026-12-29: extra `fields` do not change what a
   search costs, and `combined_msrp` is part of every car detail answer, so neither billing class changes.
+
+### `exterior_color`, `interior_color` (search and car detail)
+
+The car's colors as Visor has them. Often the maker's name, such as `Dark Cosmos`, but Visor does not promise that, so
+show them as plain text. Both endpoints always send both keys.
+
+- **Null means not known.** Show "not listed" or nothing. Nothing is ever filled in: not from Visor's color groups, the
+  other color, or the color searched for. Text that only says the color
+  is not known, such as `Unknown`, `N/A` or `Contact Dealer`, is also sent as null.
+- **These are not the values the filters take.** `?exterior_color=Blue` searches Visor's color groups and can return
+  `Dark Cosmos`. Sending `exterior_color=Dark Cosmos` is a 422. A car found by a color filter can still have a null name.
+- Search reads the listing's `exterior_color` and `interior_color`; car detail reads the same names in `vehicle.build`.
+- Cost: none. Checked in Visor's spec (`/v1/openapi.json`) on 2026-12-29: "extra fields do not change request pricing"
+  for search, and both colors are part of every car detail answer, so neither billing class changes.
 
 ### `GET /source/options` (names for the form; does not use up searches)
 

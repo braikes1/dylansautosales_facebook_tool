@@ -22,6 +22,8 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
   **Models still stop matching** for the rest of that UTC day.
 - `/source/search` works without a location (whole country, newest first, no radius), and `trim` works without a `make`.
   `model` still needs one. Same $0.002, one call. Visor's spec, prices and API Agreement checked on 2026-12-29.
+- `/source/search` and `/source/cars/{listing_id}` send `exterior_color` and `interior_color`, null when not known. No
+  extra Visor cost. The app does not read them yet.
 
 Not yet run against the real Visor API.
 
