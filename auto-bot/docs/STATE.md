@@ -15,6 +15,33 @@ anywhere in the repo (checked full tree). This file (`docs/STATE.md`) is the act
 - `/auth/verify` — JWT decode + return {email, tier, in_house}
 - `/billing/create-checkout`, `/billing/portal`, `/billing/webhook` — Stripe subscription flow
 
+## Source: search text fixes (SOURCE-SMART, 2026-12-29): branch `source-smart`, not merged or deployed
+
+- `/source/suggest` always matches makes, from a list in `api/source_options.py` when Visor's names are not loaded.
+  The cause was our own daily limit on name loading (30 calls, 21 per restart), which a few restarts in one day use up.
+  **Models still stop matching** for the rest of that UTC day.
+- `/source/search` works without a location (whole country, newest first, no radius), and `trim` works without a `make`.
+  `model` still needs one. Same $0.002, one call. Visor's spec, prices and API Agreement checked on 2026-12-29.
+- `/source/search` and `/source/cars/{listing_id}` send `exterior_color` and `interior_color`, null when not known. No
+  extra Visor cost. The app does not read them yet.
+
+Not yet run against the real Visor API.
+
+## Source: MSRP (SOURCE-MSRP, 2026-12-29): branch `source-msrp`, not merged or deployed
+
+`/source/search` and `/source/cars/{listing_id}` send `msrp` for new cars, null for used and certified. No extra
+Visor cost. The app does not read it yet.
+
+## Source: sort and filters (SOURCE-API, 2026-12-29): branch `source-filters`, not merged or deployed
+
+`GET /source/search` also takes `sort`, `min_price`, `max_price`, `min_miles`, `max_miles`, `exterior_color`,
+`interior_color`, `condition` and `drivetrain`. All optional; without them the request to Visor is unchanged. Still one
+$0.002 call. Values and what each filter leaves out: `docs/ENDPOINT_CONTRACT.md` section 6. Names checked against
+Visor's OpenAPI spec on 2026-12-29. Not yet run against the real Visor API.
+
+SOURCE-ANY (2026-12-29, same branch): `make` is optional, so filters alone work. Blank is still a 422, and so is a
+`model` without a `make`. (SOURCE-SMART later allowed `trim` alone, and no location.) Same $0.002, and with a make the request to Visor is unchanged.
+
 ## Logins expire after 30 days (LOGIN-EXPIRY, 2026-12-28): branch `login-expiry`, not merged or deployed
 
 New tokens carry `exp`, 30 days after sign-in, and are not renewed. Tokens from before have none: they work until

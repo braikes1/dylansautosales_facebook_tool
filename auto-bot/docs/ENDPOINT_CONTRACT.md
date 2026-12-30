@@ -525,13 +525,60 @@ memory for 24 hours. Responses are sent with `Cache-Control: no-store`.
 
 | Query | Required | Rule |
 | - | - | - |
-| `make` | yes | one value, no commas, up to 60 characters |
-| `zip` | this, or `city` and `state` | 5 digits |
-| `city`, `state` | these, or `zip` | city up to 60 characters; 2-letter state. Sending both ways is a 422 |
-| `model`, `trim` | no | same rule as `make`; leave out rather than sending blank. Hybrids can be separate models |
+| `make` | no | one value, no commas, up to 60 characters. Leave it out to search every make; blank is a 422 |
+| `zip` | no | 5 digits. Leave out `zip`, `city` and `state` to search the whole country; blank is a 422 |
+| `city`, `state` | no | city up to 60 characters; 2-letter state. One without the other is a 422, and so is sending them with `zip` |
+| `model` | no | needs `make`, or it is a 422. Same rule as `make`; leave out rather than sending blank. Hybrids can be separate models |
+| `trim` | no | works without `make`. Same rule as `make`; leave out rather than sending blank |
 | `year` | no | 1900 to 2100 |
-| `radius` | no | miles, 1 to 500, default 50 |
+| `radius` | no | miles, 1 to 500, default 50. Ignored without a location |
 | `page` | no | 1 to 5, default 1; 100 cars a page |
+| `sort` | no | one value from the sort table below, default `nearest`, or `recent` without a location |
+| `min_price`, `max_price` | no | whole dollars, 0 to 10,000,000. Compared with `asking_price` |
+| `min_miles`, `max_miles` | no | whole miles, 0 to 10,000,000 |
+| `exterior_color`, `interior_color` | no | one of `Black`, `White`, `Silver`, `Gray`, `Red`, `Blue`, `Green`, `Yellow`, `Orange`, `Brown`, `Tan`, `Beige`, `Gold`, `Purple`, `Burgundy` |
+| `condition` | no | `new`, `used` (includes certified) or `certified` |
+| `drivetrain` | no | `AWD`, `4WD`, `FWD` or `RWD` |
+
+The new values are case-sensitive, one per parameter. For "any", leave the parameter out; blank is a 422. A
+minimum above its maximum is a 422. Bad values cost nothing. **Names must be exact:** a name not in this table, such as
+`max_mileage` or `inventory_type`, is ignored, and the search runs, and is paid for, without it. If a parameter is
+sent twice, the last one is used.
+
+| `sort` | Order | Sent to Visor |
+| - | - | - |
+| `nearest` | nearest first. Without a location it is the same as `recent` | `distance` |
+| `price_low` | price, low to high | `price` |
+| `price_high` | price, high to low | `-price` |
+| `miles_low` | lowest miles first | `miles` |
+| `year_new` | newest model year first | `-year` |
+| `discount` | biggest discount off MSRP first | `discount` |
+| `recent` | newest listing first, by days on the market | `days_on_market` |
+
+- **Load more:** send the same query again with `page` set to `next_page`. The server remembers nothing, so
+  leaving out a sort or filter changes the list. When the user changes one, start again at page 1.
+- **Cost:** no sort or filter changes the $0.002 price, and neither does leaving out `make` or the location.
+- **Nationwide:** leave out `zip`, `city` and `state`, for example `?make=Ford&model=F-150`. Newest listing first,
+  `radius` ignored, `distance_miles` null on every car. Every other sort and filter works the same. Still 100 cars a
+  page, 500 at most. **A misspelled `zip` is ignored too**, so `?Zip=33331` searches the whole country.
+- **Trim without a make:** `?trim=Laramie` finds that trim in every make and model. Visor ignores case, spaces and
+  punctuation, but it needs the whole name: `Laramie` does not find `Laramie Longhorn`. For listings Visor calls
+  "legacy-source" the name must be exact. Common trims such as `SE` or `Limited` match many makes. `/source/suggest` does not recognize trims.
+- **Any make:** leave `make` out, for example `?zip=33331&max_miles=20000&min_price=18000&max_price=25000`. `year`
+  works without it, and so does a location alone. A misspelled name is ignored, so `Make=toyota`, or `Model=Camry` with
+  no make, searches every make. These lists are long, so the 500-car limit matters more: narrow the filters or the radius.
+- **Only search when a user asks.** Visor's terms forbid systematic sweeps that copy its multi-state or
+  cross-category inventory (API Agreement 2026-12-26, section 6.3(i)). A user's own nationwide search is not a sweep;
+  Visor's docs say "scheduled national or multi-state sweeps" need a signed order form. Never run searches on a
+  schedule, and never loop them over makes, trims, places or prices.
+- **Filters drop cars with unknown values.** `min_price` or `max_price` drops cars with no price, `min_miles` or
+  `max_miles` cars with no mileage, and color, condition and drivetrain filters cars where that is unknown.
+- **Sorts drop nothing, but the end of a long list is out of reach.** Cars with no price, miles or discount come last
+  in those sorts, in both directions. Pages stop at 500 cars, so in a bigger search those cars never show.
+- `discount` compares MSRP with the price including dealer fees. Visor does not limit it to new cars, so used cars
+  may be mixed in. Send `condition=new` with it to compare new cars only.
+- Visor files tan cars for sale under Beige and burgundy ones under Red. So `Tan` should find the same cars as
+  `Beige`, and `Burgundy` the same as `Red`. Better to offer only "Beige / Tan" and "Red / Burgundy".
 
 A city is searched from its center point (US Census Gazetteer; seven cities whose official center is far from
 town, such as San Francisco, use their downtown ZIP's center). A city we don't have is a 422 with
@@ -539,7 +586,8 @@ town, such as San Francisco, use their downtown ZIP's center). A city we don't h
 Edison, NJ are not in the Census places file: ask for a ZIP. After a city search there is no buyer ZIP,
 so `/source/cars/{listing_id}` returns rebates for a buyer near the dealer unless you ask for one.
 
-Active listings, nearest first, new and used together (see `inventory_type`: `new`, `used`, `certified`).
+Active listings. Without `sort` and `condition`: nearest first (newest listing first without a location), new and used together (see `inventory_type`:
+`new`, `used`, `certified`).
 
 ```json
 {
@@ -547,7 +595,9 @@ Active listings, nearest first, new and used together (see `inventory_type`: `ne
   "cars": [{
     "listing_id": "d39712b4...", "vin": "4T1DAACK2TU371283",
     "year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
-    "miles": 0, "inventory_type": "new", "asking_price": 34919,
+    "miles": 0, "inventory_type": "new",
+    "exterior_color": "Dark Cosmos", "interior_color": "Black SofTex",
+    "asking_price": 34919, "msrp": 35500,
     "dealer_name": "...", "city": "Davie", "state": "FL", "distance_miles": 4.2,
     "last_checked_at": "2026-12-22T01:10:36Z"
   }],
@@ -573,7 +623,8 @@ buyer near the dealer.
     "listing_id": "...", "requested_listing_id": null, "vin": "...",
     "status": "active", "inventory_type": "new", "miles": 5, "stock_number": "264856",
     "year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
-    "asking_price": 34000, "last_checked_at": "2026-12-22T01:10:36Z",
+    "exterior_color": "Dark Cosmos", "interior_color": "Black SofTex",
+    "asking_price": 34000, "msrp": 35750, "last_checked_at": "2026-12-22T01:10:36Z",
     "dealer_listing_url": "https://...",
     "dealer": {"name": "...", "city": "...", "state": "FL", "postal_code": "33331", "phone": "..."},
     "fee_disclosure": "itemized", "price_breakdown_reconciles": true,
@@ -631,6 +682,35 @@ Rules for clients:
 - Show `last_checked_at` with the price (Visor's terms require a freshness date).
 - Estimated dealer fees and lease payments, residuals and money factors are never returned.
 
+### `msrp` (search and car detail)
+
+Visor's MSRP for a **new** car, in dollars, beside `asking_price`. Both endpoints always send the key.
+
+- Null for `used` and `certified` cars, when `inventory_type` is anything but `new`, and when Visor has no figure.
+- It is not a price the dealer asks. Never show it as one, and never use it when `asking_price` is null.
+  The server does not subtract one from the other.
+- **The two endpoints can differ for the same car**, and one can be null when the other is not. Visor has two figures:
+  - search sends its `msrp`: the best figure it knows for the window sticker total, taken from the car's sticker,
+    the dealer's listing or Visor's catalog;
+  - car detail has no such field, so it sends `vehicle.build.combined_msrp`: base MSRP plus installed options.
+    Visor does not say whether this includes the destination charge, so it may be below the window sticker.
+- Cost: none. Checked in Visor's spec (`/v1/openapi.json`) on 2026-12-29: extra `fields` do not change what a
+  search costs, and `combined_msrp` is part of every car detail answer, so neither billing class changes.
+
+### `exterior_color`, `interior_color` (search and car detail)
+
+The car's colors as Visor has them. Often the maker's name, such as `Dark Cosmos`, but Visor does not promise that, so
+show them as plain text. Both endpoints always send both keys.
+
+- **Null means not known.** Show "not listed" or nothing. Nothing is ever filled in: not from Visor's color groups, the
+  other color, or the color searched for. Text that only says the color
+  is not known, such as `Unknown`, `N/A` or `Contact Dealer`, is also sent as null.
+- **These are not the values the filters take.** `?exterior_color=Blue` searches Visor's color groups and can return
+  `Dark Cosmos`. Sending `exterior_color=Dark Cosmos` is a 422. A car found by a color filter can still have a null name.
+- Search reads the listing's `exterior_color` and `interior_color`; car detail reads the same names in `vehicle.build`.
+- Cost: none. Checked in Visor's spec (`/v1/openapi.json`) on 2026-12-29: "extra fields do not change request pricing"
+  for search, and both colors are part of every car detail answer, so neither billing class changes.
+
 ### `GET /source/options` (names for the form; does not use up searches)
 
 | Query | Returns |
@@ -671,6 +751,11 @@ Rules for clients:
   does not correct misspellings.
 - Years and `new`, `used`, `certified` are skipped (`used 2022 camry`). When the whole text has no match, it answers for the longest start that
   does: `toyota camry se` gives the Camry, `toyota zzz` gives Toyota. So the text may say more than the answer.
+- **Makes always match**, even before Visor's names are loaded or when loading fails: the server has its own list of
+  about 60 (`KNOWN_MAKES`). Until the names are loaded, `ford`, `ford mustang` and `mustang ford` all give Ford with
+  `model` null, and `mustang` alone gives nothing. Once loaded, Visor's spelling is used, and a make Visor does not list
+  (no cars for sale) comes after the models, unless Visor's own list was cut short. A make's full name anywhere in the
+  text counts: `black ford` gives Ford, and `jetta ford` gives the Jetta, then Ford.
 - It covers the models of the 20 most listed makes, plus any make whose full model list (no `year`) someone
   opened in the last 24 hours. Other makes come back with `model` null, and so does a make Visor failed to
   answer for 3 times that day.
@@ -719,7 +804,10 @@ server reads today's facet count from Visor's `/v1/usage` (free) and takes the h
 can't be read, no facet call is made and `/source/options` returns 502.
 
 Loading the names for `/source/suggest` takes 21 calls ($0.063), once a day. A restart loads them again, but the
-loading always leaves 20 calls for people.
+loading always leaves 20 calls for people. So at the default of 50 it can use 30 a day: the second start in one UTC day
+loads only some models, and the third loads nothing until 00:00 UTC. The log then says `name loading stopped: 429
+source_options_limit`. That is this limit, not Visor's. Makes still match; models do not.
+A `SOURCE_OPTIONS_DAILY_LIMIT` of 20 or less gives the same line on every start.
 
 Two servers running at once, as in a deploy, can go up to 11 calls over between them. That is still under $0.20.
 

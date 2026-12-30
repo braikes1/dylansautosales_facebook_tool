@@ -61,7 +61,9 @@ def _answer(body=None, status=200):
 def _search_body(rows=None, next_offset=None, total=1):
     rows = rows if rows is not None else [{
         "id": CAR_ID, "vin": "4T1DAACK2TU371283", "year": 2026, "make": "Toyota",
-        "model": "Camry", "trim": "SE", "price": 34919, "miles": 0, "inventory_type": "new",
+        "model": "Camry", "trim": "SE", "price": 34919, "msrp": 35500, "miles": 0,
+        "inventory_type": "new",
+        "exterior_color": "Dark Cosmos", "interior_color": "Black SofTex",
         "dealer_name": "Test Toyota", "city": "Davie", "state": "FL", "distance_miles": 4.2,
         "last_checked_at": "2026-12-22 01:10:36.424000",
         # Visor did not get asked for these; they must not leak if it sends them.
@@ -100,7 +102,10 @@ def _detail_body(**over):
         "last_checked_at": "2026-12-22 01:10:36.424000",
         "dealer": {"name": "Test Toyota", "city": "Davie", "state": "FL",
                    "postal_code": "33331", "phone": "555-0100"},
-        "vehicle": {"build": {"year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE"}},
+        "vehicle": {"build": {"year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
+                              "exterior_color": "Dark Cosmos", "interior_color": "Black SofTex",
+                              "base_exterior_color": "Blue", "base_interior_color": "Black",
+                              "base_msrp": 31000, "combined_msrp": 35750}},
         "pricing": {
             "fee_disclosure": "itemized", "estimated_fees": 777, "estimated_dealer_fees": 777,
             "incentives": 1000, "total": 35194, "total_before_incentives": 36194,
@@ -213,6 +218,10 @@ class TestSearch:
         assert kwargs["allow_redirects"] is False
         assert kwargs["timeout"]
 
+    def test_spaces_around_the_make_are_dropped(self):
+        _, get = _call("/source/search?make=%20land%20rover%20&zip=33331", _answer(_search_body()))
+        assert get.call_args.kwargs["params"]["make"] == "land rover"
+
     def test_response_shape(self):
         resp, _ = _call(SEARCH, _answer(_search_body(next_offset=100, total=120)))
         assert resp.status_code == 200
@@ -222,7 +231,10 @@ class TestSearch:
             "cars": [{
                 "listing_id": CAR_ID, "vin": "4T1DAACK2TU371283", "year": 2026,
                 "make": "Toyota", "model": "Camry", "trim": "SE", "miles": 0,
-                "inventory_type": "new", "asking_price": 34919, "dealer_name": "Test Toyota",
+                "inventory_type": "new",
+                "exterior_color": "Dark Cosmos", "interior_color": "Black SofTex",
+                "asking_price": 34919, "msrp": 35500,
+                "dealer_name": "Test Toyota",
                 "city": "Davie", "state": "FL", "distance_miles": 4.2,
                 "last_checked_at": "2026-12-22T01:10:36Z"}],
             "page": 1, "page_size": 100, "total": 120, "next_page": 2, "unmatched": []}
@@ -248,9 +260,13 @@ class TestSearch:
         assert resp.json()["next_page"] is None
 
     @pytest.mark.parametrize("query", [
-        "zip=33331",                                  # no make
-        "make=toyota",                                # no ZIP
-        "make=%20&zip=33331",                         # blank make would match all
+        "make=&zip=33331",                            # blank is not "any make"
+        "make&zip=33331",
+        "make=%20&zip=33331",
+        *[f"make=%{x}&zip=33331" for x in ("09", "0A", "1C", "1D", "1E", "1F")],
+        "make=%1C&model=Camry&zip=33331",
+        f"make={'x' * 61}&zip=33331",
+        "make=toyota&make=&zip=33331",                # the last one is used
         "make=toyota,honda&zip=33331",
         "make=toyota&model=&zip=33331",
         "make=toyota&zip=3333",
@@ -264,6 +280,230 @@ class TestSearch:
     def test_bad_input_is_422_and_free(self, query):
         resp, get = _call(f"/source/search?{query}")
         assert resp.status_code == 422
+        get.assert_not_called()
+
+
+# ── search: sort and filters ─────────────────────────────────────────────────
+
+# Written out, not read from source.py, so a changed value fails here.
+TODAY = [("make", "toyota"), ("postal_code", "33331"), ("radius", 50), ("sort", "distance"),
+         ("limit", 100), ("offset", 0),
+         ("fields", "id,vin,year,make,model,trim,price,msrp,miles,inventory_type,"
+                    "exterior_color,interior_color,"
+                    "dealer_name,city,state,distance_miles,last_checked_at")]
+VISOR_COLORS = ["Black", "White", "Silver", "Gray", "Red", "Blue", "Green", "Yellow", "Orange",
+                "Brown", "Tan", "Beige", "Gold", "Purple", "Burgundy"]
+ALL_FILTERS = ("&sort=price_low&min_price=10000&max_price=30000&min_miles=5&max_miles=60000"
+               "&exterior_color=Black&interior_color=Tan&condition=used&drivetrain=4WD")
+
+
+class TestSortAndFilters:
+
+    def _sent(self, extra=""):
+        resp, get = _call(SEARCH + extra, _answer(_search_body()))
+        assert resp.status_code == 200, resp.text
+        get.assert_called_once()
+        return get.call_args.kwargs["params"]
+
+    def test_nothing_new_sends_exactly_what_it_did_before(self):
+        assert list(self._sent().items()) == TODAY  # order too
+
+    @pytest.mark.parametrize("sort,visor", [
+        ("nearest", "distance"), ("price_low", "price"), ("price_high", "-price"),
+        ("miles_low", "miles"), ("year_new", "-year"), ("discount", "discount"),
+        ("recent", "days_on_market")])
+    def test_sort_changes_only_the_sort(self, sort, visor):
+        assert self._sent(f"&sort={sort}") == {**dict(TODAY), "sort": visor}
+
+    @pytest.mark.parametrize("extra,added", [
+        ("&min_price=10000", {"min_price": 10000}),
+        ("&max_price=30000", {"max_price": 30000}),
+        ("&min_miles=5", {"min_mileage": 5}),
+        ("&max_miles=60000", {"max_mileage": 60000}),
+        ("&min_price=0&max_miles=0", {"min_price": 0, "max_mileage": 0}),  # 0 is a value
+        ("&min_price=20000&max_price=20000", {"min_price": 20000, "max_price": 20000}),
+        ("&condition=new", {"inventory_type": "new"}),
+        ("&condition=used", {"inventory_type": "used,certified"}),
+        ("&condition=certified", {"inventory_type": "certified"}),
+        *[(f"&drivetrain={x}", {"drivetrain": x}) for x in ("AWD", "4WD", "FWD", "RWD")],
+        *[(f"&exterior_color={x}", {"base_exterior_color": x}) for x in VISOR_COLORS],
+        *[(f"&interior_color={x}", {"base_interior_color": x}) for x in VISOR_COLORS],
+    ])
+    def test_each_filter_adds_only_itself(self, extra, added):
+        assert self._sent(extra) == {**dict(TODAY), **added}
+
+    def test_load_more_keeps_the_sort_and_every_filter(self):
+        first, second = self._sent(ALL_FILTERS), self._sent(ALL_FILTERS + "&page=2")
+        assert first == {
+            **dict(TODAY), "sort": "price", "min_price": 10000, "max_price": 30000,
+            "min_mileage": 5, "max_mileage": 60000, "base_exterior_color": "Black",
+            "base_interior_color": "Tan", "inventory_type": "used,certified", "drivetrain": "4WD"}
+        assert second == {**first, "offset": 100}
+
+    def test_works_with_a_city_search(self):
+        _, get = _call("/source/search?make=toyota&city=Miami&state=FL" + ALL_FILTERS,
+                       _answer(_search_body()))
+        params = get.call_args.kwargs["params"]
+        assert params["sort"] == "price"
+        assert params["max_mileage"] == 60000
+        assert "latitude" in params
+
+    def test_one_search_counts_once(self, monkeypatch):
+        monkeypatch.setenv("SOURCE_USER_DAILY_LIMIT", "1")
+        self._sent(ALL_FILTERS)
+        assert _call(SEARCH + ALL_FILTERS)[0].status_code == 429
+
+    @pytest.mark.parametrize("extra", [
+        "sort=price", "sort=-price", "sort=PRICE_LOW", "sort=", "sort=price_low,miles_low",
+        "min_price=-1", "max_price=-1", "min_price=abc", "min_price=", "max_price=10.5",
+        "max_price=10000001", "min_miles=-1", "max_miles=-1", "max_miles=many",
+        "max_miles=10000001",
+        "min_price=2&max_price=1", "min_miles=2&max_miles=1", "min_price=1&max_price=0",
+        "exterior_color=Midnight", "exterior_color=black", "exterior_color=Black,White",
+        "exterior_color=", "interior_color=Leather", "interior_color=",
+        "condition=cpo", "condition=used,certified", "condition=", "condition=New",
+        "drivetrain=awd", "drivetrain=2WD", "drivetrain=AWD,4WD", "drivetrain=",
+    ])
+    def test_bad_values_are_422_free_and_not_counted(self, monkeypatch, extra):
+        monkeypatch.setenv("SOURCE_USER_DAILY_LIMIT", "1")
+        resp, get = _call(f"{SEARCH}&{extra}")
+        assert resp.status_code == 422
+        get.assert_not_called()
+        assert _call(SEARCH, _answer(_search_body()))[0].status_code == 200
+
+    @pytest.mark.parametrize("name", ["price", "miles"])
+    def test_min_above_max_names_the_field(self, name):
+        resp, _ = _call(f"{SEARCH}&min_{name}=2&max_{name}=1")
+        error = resp.json()["detail"][0]
+        assert error["loc"] == ["query", f"min_{name}"]
+        assert error["msg"] == f"min_{name} cannot be more than max_{name}"
+
+
+# ── search: any make ─────────────────────────────────────────────────────────
+
+class TestAnyMake:
+
+    def _sent(self, query):
+        resp, get = _call(f"/source/search?{query}", _answer(_search_body()))
+        assert resp.status_code == 200, resp.text
+        get.assert_called_once()
+        assert get.call_args.args == ("https://api.visor.vin/v1/listings",)
+        return get.call_args.kwargs["params"]
+
+    def test_only_the_make_is_missing(self):
+        assert list(self._sent("zip=33331").items()) == TODAY[1:]  # order too
+
+    def test_filters_alone(self):
+        assert self._sent("zip=33331&max_miles=20000&min_price=18000&max_price=25000") == {
+            **dict(TODAY[1:]), "max_mileage": 20000, "min_price": 18000, "max_price": 25000}
+
+    def test_every_filter_and_load_more(self):
+        with_make = self._sent("make=toyota&zip=33331&page=2" + ALL_FILTERS)
+        without = self._sent("zip=33331&page=2" + ALL_FILTERS)
+        assert with_make == {"make": "toyota", **without}
+        assert without["offset"] == 100
+
+    def test_year_alone(self):
+        assert self._sent("zip=33331&year=2024") == {**dict(TODAY[1:]), "year": 2024}
+
+    def test_city_search(self):
+        params = self._sent("city=Miami&state=FL")
+        assert "make" not in params and "postal_code" not in params
+        assert "latitude" in params and "longitude" in params
+
+    def test_trim_alone(self):
+        assert self._sent("zip=33331&trim=Laramie") == {**dict(TODAY[1:]), "trim": "Laramie"}
+
+    def test_trim_with_every_filter(self):
+        plain = self._sent("zip=33331&year=2024" + ALL_FILTERS)
+        assert self._sent("zip=33331&year=2024&trim=%20TRD%20Off-Road%20" + ALL_FILTERS) == {
+            **plain, "trim": "TRD Off-Road"}
+
+    @pytest.mark.parametrize("trim", ["", "%20", "Laramie,Limited", "x" * 61])
+    def test_bad_trim_alone_is_422_and_free(self, trim):
+        resp, get = _call(f"/source/search?zip=33331&trim={trim}")
+        assert resp.status_code == 422
+        get.assert_not_called()
+
+    def test_unknown_trim_alone_is_reported(self):
+        body = _search_body(rows=[], total=0)
+        body["meta"] = {"warnings": [{"code": "unmatched_filter_value", "param": "trim", "value": "Larami"}]}
+        resp, _ = _call("/source/search?trim=Larami", _answer(body))
+        assert resp.json()["unmatched"] == [{"param": "trim", "value": "Larami"}]
+
+    @pytest.mark.parametrize("extra", ["model=Camry", "model=Camry&trim=SE",
+                                       "model=Camry&year=2026&max_price=25000"])
+    def test_model_needs_a_make(self, monkeypatch, extra):
+        monkeypatch.setenv("SOURCE_USER_DAILY_LIMIT", "1")
+        resp, get = _call(f"/source/search?zip=33331&{extra}")
+        assert resp.status_code == 422
+        assert [e["loc"] for e in resp.json()["detail"]] == [["query", "make"]]
+        get.assert_not_called()
+        assert _call(SEARCH, _answer(_search_body()))[0].status_code == 200  # not counted
+
+    def test_still_needs_a_paid_plan_and_counts_as_one_search(self, monkeypatch):
+        monkeypatch.setenv("SOURCE_USER_DAILY_LIMIT", "1")
+        resp, get = _call("/source/search?zip=33331", tier="no_tier")
+        assert resp.status_code == 403
+        get.assert_not_called()
+        self._sent("zip=33331")
+        assert _call("/source/search?zip=33331")[0].status_code == 429
+
+
+# ── search: no location ──────────────────────────────────────────────────────
+
+class TestNationwide:
+
+    _sent = TestAnyMake._sent
+    BASE = {k: v for k, v in TODAY if k not in ("postal_code", "radius")}
+    NOWHERE = {**BASE, "sort": "days_on_market"}
+
+    def test_no_place_no_radius_and_a_sort_that_needs_neither(self):
+        assert self._sent("make=toyota") == self.NOWHERE
+
+    @pytest.mark.parametrize("extra", ["&radius=25", "&radius=500", "&sort=nearest", "&sort=nearest&radius=25"])
+    def test_radius_and_nearest_mean_nothing_without_a_place(self, extra):
+        assert self._sent("make=toyota" + extra) == self.NOWHERE
+
+    @pytest.mark.parametrize("sort,visor", [
+        ("price_low", "price"), ("price_high", "-price"), ("miles_low", "miles"), ("year_new", "-year"),
+        ("discount", "discount"), ("recent", "days_on_market")])
+    def test_other_sorts_are_kept(self, sort, visor):
+        assert self._sent(f"make=toyota&sort={sort}") == {**self.NOWHERE, "sort": visor}
+
+    def test_a_radius_out_of_range_is_still_422(self):
+        resp, get = _call("/source/search?make=toyota&radius=501")
+        assert resp.status_code == 422
+        get.assert_not_called()
+
+    def test_every_filter_is_kept(self):
+        near = self._sent("make=toyota&zip=33331&model=Camry&trim=SE&year=2024" + ALL_FILTERS)
+        assert self._sent("make=toyota&model=Camry&trim=SE&year=2024" + ALL_FILTERS) == {
+            k: v for k, v in near.items() if k not in ("postal_code", "radius")}
+
+    def test_trim_alone(self):
+        no_make = {k: v for k, v in self.NOWHERE.items() if k != "make"}
+        assert self._sent("trim=Laramie") == {**no_make, "trim": "Laramie"}
+
+    def test_load_more(self):
+        assert self._sent("make=toyota&page=3") == {**self.NOWHERE, "offset": 200}
+        resp, _ = _call("/source/search?make=toyota&page=5", _answer(_search_body(next_offset=500)))
+        assert resp.json()["next_page"] is None
+
+    def test_distance_is_null(self):
+        body = _search_body()
+        del body["data"][0]["distance_miles"]  # Visor sends it only for a search with a place
+        resp, _ = _call("/source/search?make=toyota", _answer(body))
+        assert resp.json()["cars"][0]["distance_miles"] is None
+
+    def test_still_needs_a_paid_plan_and_counts_as_one_search(self, monkeypatch):
+        monkeypatch.setenv("SOURCE_USER_DAILY_LIMIT", "1")
+        resp, get = _call("/source/search?make=toyota", tier="no_tier")
+        assert resp.status_code == 403
+        get.assert_not_called()
+        self._sent("make=toyota")
+        resp, get = _call("/source/search?make=toyota")
+        assert resp.status_code == 429
         get.assert_not_called()
 
 
@@ -360,7 +600,8 @@ class TestCar:
             "listing_id": CAR_ID, "requested_listing_id": "old-id", "vin": "4T1DAACK2TU371283",
             "status": "active", "inventory_type": "new", "miles": 5, "stock_number": "264856",
             "year": 2026, "make": "Toyota", "model": "Camry", "trim": "SE",
-            "asking_price": 34000, "last_checked_at": "2026-12-22T01:10:36Z",
+            "exterior_color": "Dark Cosmos", "interior_color": "Black SofTex",
+            "asking_price": 34000, "msrp": 35750, "last_checked_at": "2026-12-22T01:10:36Z",
             "dealer_listing_url": "https://dealer.example/car",
             "dealer": {"name": "Test Toyota", "city": "Davie", "state": "FL",
                        "postal_code": "33331", "phone": "555-0100"},
@@ -432,6 +673,131 @@ class TestCar:
         resp, get = _call(f"/source/cars/{bad}")
         assert resp.status_code == 422
         get.assert_not_called()
+
+
+# ── MSRP ─────────────────────────────────────────────────────────────────────
+
+class TestMsrp:
+
+    def _row(self, **over):
+        row = {"id": CAR_ID, "inventory_type": "new", "price": 34919, "msrp": 35500, **over}
+        resp, _ = _call(SEARCH, _answer(_search_body([row])))
+        return resp.json()["cars"][0]
+
+    def _car(self, build=None, **over):
+        build = {"base_msrp": 31000, "combined_msrp": 35750} if build is None else build
+        resp, _ = _call(CAR, _answer(_detail_body(vehicle={"build": build}, **over)))
+        return resp.json()["car"]
+
+    @pytest.mark.parametrize("inventory_type", ["used", "certified", "New", "", None])
+    def test_only_new_cars_have_an_msrp(self, inventory_type):
+        for car in (self._row(inventory_type=inventory_type),
+                    self._car(inventory_type=inventory_type)):
+            assert "msrp" in car and car["msrp"] is None
+
+    @pytest.mark.parametrize("value", [None, 0, -1, "35500"])
+    def test_no_usable_figure_is_none(self, value):
+        assert self._row(msrp=value)["msrp"] is None
+        assert self._car(build={"combined_msrp": value})["msrp"] is None
+
+    def test_left_out_by_visor_is_none(self):
+        resp, _ = _call(SEARCH, _answer(_search_body([{"id": "a", "inventory_type": "new"}])))
+        assert resp.json()["cars"][0]["msrp"] is None
+        assert self._car(build={})["msrp"] is None
+
+    def test_msrp_never_becomes_the_asking_price(self):
+        for car in (self._row(price=None), self._car(price=None)):
+            assert car["asking_price"] is None
+            assert car["msrp"] is not None
+
+    def test_dealer_msrp_never_stands_in(self):
+        assert self._row(msrp=None, dealer_msrp=36000)["msrp"] is None
+
+    def test_base_msrp_never_stands_in(self):
+        assert self._car(build={"base_msrp": 31000, "combined_msrp": None})["msrp"] is None
+
+    def test_the_figure_is_visors_own(self):
+        assert self._row(msrp=35500.5, price=1)["msrp"] == 35500.5
+        assert self._car(price=1)["msrp"] == 35750
+
+    def test_other_msrp_figures_are_not_sent(self):
+        car = self._row(dealer_msrp=36000, base_msrp=31000, msrp_source="catalog")
+        assert not {"dealer_msrp", "base_msrp", "msrp_source"} & set(car)
+
+
+# ── colors ───────────────────────────────────────────────────────────────────
+
+class TestColors:
+
+    def _both(self, **colors):
+        """The same colors through search and through car detail."""
+        search, _ = _call(SEARCH, _answer(_search_body([{"id": CAR_ID, **colors}])))
+        detail, _ = _call(CAR, _answer(_detail_body(vehicle={"build": colors})))
+        return [search.json()["cars"][0], detail.json()["car"]]
+
+    def test_the_names_are_visors_own(self):
+        for car in self._both(exterior_color=" Magnetic Grey Metallic ", interior_color="Espresso, Natural Leather"):
+            assert car["exterior_color"] == "Magnetic Grey Metallic"
+            assert car["interior_color"] == "Espresso, Natural Leather"
+
+    @pytest.mark.parametrize("value", [
+        None, "", "  ", "-", "Unknown", "UNKNOWN", "N/A", "n/a", "None", "Not Specified",
+        "not_available", "NA", "null", "TBD", "Unspecified", "Unknown Color", "Color: Unknown",
+        "Unknown / Unknown", "Not Listed", "Not Provided", "Unavailable", "To Be Determined",
+        "Call for color", "Contact Dealer", "Black\ud800", 0, 7, ["Black"], {"name": "Black"}])
+    def test_not_known_is_none(self, value):
+        for car in self._both(exterior_color=value, interior_color=value):
+            assert car["exterior_color"] is None
+            assert car["interior_color"] is None
+
+    @pytest.mark.parametrize("name", [
+        "Unknown Pleasures Black", "Null Grey", "NA Red", "TBD Blue", "Missing Link Green",
+        "\u9ed1\u8272", "\u00c9b\u00e8ne", "Black/Red", "1G3"])
+    def test_real_names_are_kept(self, name):
+        for car in self._both(exterior_color=name, interior_color=name):
+            assert car["exterior_color"] == car["interior_color"] == name
+
+    def test_detail_reads_only_the_build(self):
+        resp, _ = _call(CAR, _answer(_detail_body(
+            vehicle={"build": {}, "exterior_color": "Red", "interior_color": "Red"},
+            exterior_color="Blue", interior_color="Black")))
+        car = resp.json()["car"]
+        assert car["exterior_color"] is None and car["interior_color"] is None
+
+    def test_left_out_by_visor_is_none(self):
+        for car in self._both():
+            assert "exterior_color" in car and car["exterior_color"] is None
+            assert "interior_color" in car and car["interior_color"] is None
+
+    def test_car_without_a_build_is_none(self):
+        resp, _ = _call(CAR, _answer(_detail_body(vehicle=None)))
+        assert resp.json()["car"]["exterior_color"] is None
+        assert resp.json()["car"]["interior_color"] is None
+
+    def test_one_color_never_stands_in_for_the_other(self):
+        for car in self._both(exterior_color="Ice Cap"):
+            assert (car["exterior_color"], car["interior_color"]) == ("Ice Cap", None)
+        for car in self._both(interior_color="Boulder"):
+            assert (car["exterior_color"], car["interior_color"]) == (None, "Boulder")
+
+    def test_color_groups_never_stand_in_and_are_not_sent(self):
+        for car in self._both(base_exterior_color="Blue", base_interior_color="Black"):
+            assert car["exterior_color"] is None and car["interior_color"] is None
+            assert not {"base_exterior_color", "base_interior_color"} & set(car)
+
+    def test_the_color_searched_for_never_stands_in(self):
+        resp, _ = _call(SEARCH + "&exterior_color=Blue&interior_color=Black",
+                        _answer(_search_body([{"id": CAR_ID}])))
+        car = resp.json()["cars"][0]
+        assert car["exterior_color"] is None and car["interior_color"] is None
+
+    def test_neither_call_asks_for_a_paid_extra(self):
+        _, get = _call(SEARCH, _answer(_search_body()))
+        get.assert_called_once()
+        assert "include" not in get.call_args.kwargs["params"]
+        _, get = _call(CAR, _answer(_detail_body()))
+        get.assert_called_once()
+        assert get.call_args.kwargs["params"] == {"include": "incentives"}
 
 
 # ── flags ────────────────────────────────────────────────────────────────────

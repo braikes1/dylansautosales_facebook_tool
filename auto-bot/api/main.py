@@ -10,7 +10,7 @@ import re
 import json
 import requests
 import urllib.parse
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Literal, Optional, Tuple
 
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -1912,6 +1912,10 @@ def submit_bug_report(body: BugReportBody, authorization: Optional[str] = Header
 _SOURCE_NAME_RE = source.NAME_PATTERN
 _SOURCE_ZIP_RE = r"^[0-9]{5}$"
 _SOURCE_STATE_RE = r"^[A-Za-z]{2}$"
+_SourceSort = Literal[tuple(source.SORTS)]
+_SourceCondition = Literal[tuple(source.CONDITIONS)]
+_SourceDrivetrain = Literal[source.DRIVETRAINS]
+_SourceColor = Literal[source.COLORS]
 
 
 def _source_pics_flags() -> dict:
@@ -1923,10 +1927,12 @@ def _source_pics_flags() -> dict:
     return {"has_pics": True, "pics_enabled": source.pics_enabled()}
 
 
-def _source_near(zip: Optional[str], city: Optional[str], state: Optional[str]) -> dict:
-    """Visor's search origin, from a ZIP or a city. Visor has no city parameter."""
+def _source_near(zip: Optional[str], city: Optional[str], state: Optional[str]) -> Optional[dict]:
+    """Visor's search origin, from a ZIP or a city. Visor has no city parameter. None: nationwide."""
     if zip:
         return {"postal_code": zip}
+    if not city:
+        return None
     place = places.find(city, state)
     if place is None:
         raise HTTPException(status_code=422, detail={
@@ -1936,24 +1942,30 @@ def _source_near(zip: Optional[str], city: Optional[str], state: Optional[str]) 
 
 
 def _source_check_location(zip: Optional[str], city: Optional[str], state: Optional[str]) -> None:
-    """A ZIP, or a city and state. Same 422 shape as FastAPI's own checks."""
+    """A ZIP, a city and state, or nothing. Same 422 shape as FastAPI's own checks."""
     def refuse(field: str, kind: str, message: str):
         raise RequestValidationError([
             {"type": kind, "loc": ("query", field), "msg": message, "input": None}])
     if zip and (city or state):
         refuse("zip", "value_error", "Send zip, or city and state, not both")
-    if not zip and not city and not state:
-        refuse("zip", "missing", "Field required")
     if city and not state:
         refuse("state", "missing", "Field required")
     if state and not city:
         refuse("city", "missing", "Field required")
 
 
+def _source_check_range(name: str, low: Optional[int], high: Optional[int]) -> None:
+    """min_<name> may not be above max_<name>. Same 422 shape as FastAPI's own checks."""
+    if low is not None and high is not None and low > high:
+        raise RequestValidationError([
+            {"type": "value_error", "loc": ("query", f"min_{name}"),
+             "msg": f"min_{name} cannot be more than max_{name}", "input": low}])
+
+
 @app.get("/source/search")
 def source_search(
     response: Response,
-    make: str = Query(max_length=60, pattern=_SOURCE_NAME_RE),
+    make: Optional[str] = Query(default=None, max_length=60, pattern=_SOURCE_NAME_RE),
     zip: Optional[str] = Query(default=None, pattern=_SOURCE_ZIP_RE),
     city: Optional[str] = Query(default=None, min_length=1, max_length=60),
     state: Optional[str] = Query(default=None, pattern=_SOURCE_STATE_RE),
@@ -1962,16 +1974,37 @@ def source_search(
     year: Optional[int] = Query(default=None, ge=1900, le=2100),
     radius: int = Query(default=50, ge=1, le=500),
     page: int = Query(default=1, ge=1, le=source.MAX_PAGE),
+    sort: _SourceSort = Query(default=source.DEFAULT_SORT),
+    min_price: Optional[int] = Query(default=None, ge=0, le=source.PRICE_LIMIT),
+    max_price: Optional[int] = Query(default=None, ge=0, le=source.PRICE_LIMIT),
+    min_miles: Optional[int] = Query(default=None, ge=0, le=source.MILES_LIMIT),
+    max_miles: Optional[int] = Query(default=None, ge=0, le=source.MILES_LIMIT),
+    exterior_color: Optional[_SourceColor] = Query(default=None),
+    interior_color: Optional[_SourceColor] = Query(default=None),
+    condition: Optional[_SourceCondition] = Query(default=None),
+    drivetrain: Optional[_SourceDrivetrain] = Query(default=None),
     authorization: Optional[str] = Header(default=None),
 ):
     """
-    One page of cars for sale, nearest first, around a ZIP or a city and state.
-    Paid plans only. One paid Visor call. Never fetches rebates.
+    One page of cars for sale around a ZIP or a city and state, nearest first
+    unless `sort` says otherwise. Without a location, the whole country, newest
+    listing first, and `radius` is ignored. Without `make`, every make. Paid plans
+    only. One paid Visor call. Never fetches rebates. The next page needs the same
+    query with the next `page`.
     """
+    if model and not make:
+        raise RequestValidationError([
+            {"type": "missing", "loc": ("query", "make"), "msg": "Field required", "input": None}])
     _source_check_location(zip, city, state)
+    _source_check_range("price", min_price, max_price)
+    _source_check_range("miles", min_miles, max_miles)
     payload = _require_paid_pull(authorization)
     result = source.search(payload["email"], make=make, near=_source_near(zip, city, state),
-                           radius=radius, page=page, model=model, trim=trim, year=year)
+                           radius=radius, page=page, model=model, trim=trim, year=year,
+                           sort=sort, min_price=min_price, max_price=max_price,
+                           min_miles=min_miles, max_miles=max_miles,
+                           exterior_color=exterior_color, interior_color=interior_color,
+                           condition=condition, drivetrain=drivetrain)
     response.headers["Cache-Control"] = "no-store"
     return {**_source_pics_flags(), **result}
 

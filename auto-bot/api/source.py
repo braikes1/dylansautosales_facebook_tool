@@ -14,6 +14,9 @@
 #     logged, because some `requests` errors quote the header value.
 #   - No price is ever calculated here. A price after rebates is Visor's own
 #     number, passed through only when Visor marks it "computed".
+#   - MSRP is its own field, for new cars only. It never fills in asking_price.
+#   - Colors are the names Visor has for that car. None when it has none, never
+#     filled in from its color groups or anything else.
 #   - Responses are built field by field. Never pass a Visor object through
 #     whole: it carries estimated fees and lease payment / residual / money
 #     factor figures that must not reach the app.
@@ -29,9 +32,10 @@ from fastapi import HTTPException
 
 UTC = timezone.utc
 
-# One value, not blank. No commas: Visor reads them as a list, and a blank make
-# would search every make.
-NAME_PATTERN = r"^[^,\x00-\x1f]*[^,\s][^,\x00-\x1f]*$"
+# One value, not blank. No commas: Visor reads them as a list. Any make is asked
+# for by leaving make out, never by a blank one, so an empty form field is
+# refused instead of becoming a wider paid search.
+NAME_PATTERN = r"^[^,\x00-\x1f]*[^,\s\x00-\x1f][^,\x00-\x1f]*$"
 NAME_MAX_LENGTH = 60
 
 VISOR_BASE = "https://api.visor.vin/v1"
@@ -42,8 +46,34 @@ VISOR_TIMEOUT_SECONDS = 20
 PAGE_SIZE = 100  # Visor's maximum
 MAX_PAGE = 5
 
-SEARCH_FIELDS = ("id,vin,year,make,model,trim,price,miles,inventory_type,"
+SEARCH_FIELDS = ("id,vin,year,make,model,trim,price,msrp,miles,inventory_type,"
+                 "exterior_color,interior_color,"
                  "dealer_name,city,state,distance_miles,last_checked_at")
+
+# What the app may send, and what Visor calls it. Checked against
+# https://api.visor.vin/v1/openapi.json on 2026-12-29. main.py refuses anything else.
+SORTS = {
+    "nearest": "distance",
+    "price_low": "price",
+    "price_high": "-price",
+    "miles_low": "miles",
+    "year_new": "-year",
+    "discount": "discount",  # no minus: Visor puts the best discount first
+    "recent": "days_on_market",  # no minus: Visor puts the newest listing first
+}
+DEFAULT_SORT = "nearest"
+SORT_WITHOUT_LOCATION = "recent"  # Visor refuses to sort by distance from nowhere
+CONDITIONS = {
+    "new": "new",
+    "used": "used,certified",  # Visor's "used" leaves certified cars out
+    "certified": "certified",
+}
+DRIVETRAINS = ("AWD", "4WD", "FWD", "RWD")
+COLORS = ("Black", "White", "Silver", "Gray", "Red", "Blue", "Green", "Yellow", "Orange",
+          "Brown", "Tan", "Beige", "Gold", "Purple", "Burgundy")
+# Visor states no maximum. These only stop nonsense from using up a search.
+PRICE_LIMIT = 10_000_000
+MILES_LIMIT = 10_000_000
 
 DEFAULT_USER_DAILY_LIMIT = 50
 DEFAULT_GLOBAL_DAILY_LIMIT = 500
@@ -230,30 +260,86 @@ def _web_url(value: Any) -> Optional[str]:
     return None
 
 
+def _msrp(inventory_type: Any, value: Any) -> Optional[float]:
+    """
+    Visor's MSRP, for a new car only. Visor also knows what a used or certified
+    car cost when new; that is not sent. Zero counts as not known.
+    """
+    if inventory_type == "new" and isinstance(value, (int, float)) and value > 0:
+        return value
+    return None
+
+
+# Text that says the color is not known, once case and punctuation are gone. Only
+# the whole text counts: a real name may hold one of these words.
+_NO_COLOR = {
+    "", "n a", "na", "n a n a", "nan", "none", "null", "undefined", "missing",
+    "unk", "unknown", "unknown unknown", "unknown color", "color unknown",
+    "unspecified", "unspecified color", "unavailable", "unlisted",
+    "not specified", "not available", "not listed", "not provided", "not applicable",
+    "not stated", "not disclosed", "no color", "no data",
+    "tba", "tbd", "to be determined",
+    "call for color", "call dealer", "contact dealer", "see dealer",
+}
+
+
+def _color(value: Any) -> Optional[str]:
+    """The color's name as Visor has it, such as "Dark Cosmos", or None."""
+    if not isinstance(value, str) or re.sub(r"[\W_]+", " ", value).strip().lower() in _NO_COLOR:
+        return None
+    if re.search(r"[\ud800-\udfff]", value):  # half a character: cannot be sent as JSON
+        return None
+    return value.strip()
+
+
+def _colors(obj: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    return {name: _color(obj.get(name)) for name in ("exterior_color", "interior_color")}
+
+
 # ── search ───────────────────────────────────────────────────────────────────
 
-def search(user: str, *, make: str, near: Dict[str, Any], radius: int, page: int,
-           model: Optional[str] = None, trim: Optional[str] = None,
-           year: Optional[int] = None) -> Dict[str, Any]:
+def search(user: str, *, near: Optional[Dict[str, Any]], radius: int, page: int,
+           make: Optional[str] = None, model: Optional[str] = None, trim: Optional[str] = None,
+           year: Optional[int] = None, sort: str = DEFAULT_SORT,
+           min_price: Optional[int] = None, max_price: Optional[int] = None,
+           min_miles: Optional[int] = None, max_miles: Optional[int] = None,
+           exterior_color: Optional[str] = None, interior_color: Optional[str] = None,
+           condition: Optional[str] = None, drivetrain: Optional[str] = None) -> Dict[str, Any]:
     """
     One page of active listings. $0.002: no `include`, so no rebates here.
-    `near` is Visor's search origin: postal_code, or latitude and longitude.
+    No sort or filter here changes that price, and neither does leaving out make,
+    which searches every make. main.py refuses a model without a make.
+    `near` is Visor's search origin: postal_code, or latitude and longitude. None
+    searches the whole country: no radius, and "nearest" becomes "recent".
     """
-    params: Dict[str, Any] = {
-        "make": make.strip(),
-        **near,
-        "radius": radius,
-        "sort": "distance",
+    if near is None and sort == "nearest":
+        sort = SORT_WITHOUT_LOCATION
+    params: Dict[str, Any] = {} if make is None else {"make": make.strip()}
+    params.update({
+        **({} if near is None else {**near, "radius": radius}),
+        "sort": SORTS[sort],
         "limit": PAGE_SIZE,
         "offset": (page - 1) * PAGE_SIZE,
         "fields": SEARCH_FIELDS,
-    }
+    })
     if model:
         params["model"] = model.strip()
     if trim:
         params["trim"] = trim.strip()
     if year is not None:
         params["year"] = year
+    # Each of these leaves out cars whose value Visor does not know.
+    filters = {
+        "min_price": min_price,
+        "max_price": max_price,
+        "min_mileage": min_miles,
+        "max_mileage": max_miles,
+        "base_exterior_color": exterior_color,
+        "base_interior_color": interior_color,
+        "inventory_type": CONDITIONS[condition] if condition else None,
+        "drivetrain": drivetrain,
+    }
+    params.update({name: value for name, value in filters.items() if value is not None})
 
     body = _visor_get("/listings", params, lambda: limiter.take(user))
     if not isinstance(body.get("data"), list):
@@ -279,7 +365,9 @@ def _search_row(row: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "listing_id": row.get("id"),
         **_pick(row, "vin", "year", "make", "model", "trim", "miles", "inventory_type"),
+        **_colors(row),
         "asking_price": row.get("price"),
+        "msrp": _msrp(row.get("inventory_type"), row.get("msrp")),
         **_pick(row, "dealer_name", "city", "state", "distance_miles"),
         "last_checked_at": _utc_iso(row.get("last_checked_at")),
     }
@@ -311,7 +399,11 @@ def car_detail(user: str, listing_id: str, zip_code: Optional[str] = None) -> Di
         "requested_listing_id": data.get("requested_listing_id"),
         **_pick(data, "vin", "status", "inventory_type", "miles", "stock_number"),
         **_pick(build, "year", "make", "model", "trim"),
+        **_colors(build),
         "asking_price": data.get("price"),
+        # This endpoint has no `msrp` of its own, only the build's. Its
+        # base_msrp leaves out options, so it never stands in.
+        "msrp": _msrp(data.get("inventory_type"), build.get("combined_msrp")),
         "last_checked_at": _utc_iso(data.get("last_checked_at")),
         "dealer_listing_url": _web_url(data.get("vdp_url")),
         "dealer": _pick(_dict(data.get("dealer")), "name", "city", "state", "postal_code", "phone"),
