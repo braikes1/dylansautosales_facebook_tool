@@ -3,23 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <title>MarketFill</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=SF+Pro+Display:wght@400;500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="panel.css" />
   </head>
   <body>
     <div id="app">
       <header class="topbar">
         <div class="brand">
-          <div class="brand-icon">
-            <span class="logo-dot"></span>
-          </div>
-          <div class="brand-text-group">
-            <span class="brand-name">MarketFill</span>
-            <span class="brand-sub">Dylan's Auto Sales</span>
-          </div>
+          <img class="brand-logo" src="icons/ipull-logo-dark.png" alt="iPull" />
+          <span class="brand-name">MarketFill</span>
         </div>
         <!-- Right side: logout link. The scrape button is hidden: see SHOW_LIST in panel.js -->
         <div id="topbar-right">
@@ -31,9 +22,8 @@
       <!-- ── AUTH: LOGIN SCREEN ── -->
       <section id="view-login" class="view auth-view active">
         <div class="auth-card">
-          <div class="auth-icon">🔒</div>
-          <h2 class="auth-title">Sign in to MarketFill</h2>
-          <p class="auth-sub">Your account is required to use the extension.</p>
+          <h2 class="auth-title">Sign in</h2>
+          <p class="auth-sub">Use your iPull account.</p>
           <div id="loginError" class="auth-error" hidden></div>
           <label class="field full">
             <span>Email</span>
@@ -41,7 +31,7 @@
           </label>
           <label class="field full">
             <span>Password</span>
-            <input id="loginPassword" type="password" placeholder="••••••••" autocomplete="current-password" />
+            <input id="loginPassword" type="password" placeholder="Password" autocomplete="current-password" />
           </label>
           <button id="loginBtn" class="primary wide auth-btn">
             <span class="btn-label">Log in</span>
@@ -49,7 +39,7 @@
           </button>
           <p class="auth-footer">
             Need an account?
-            <a href="https://postbot-website.onrender.com" target="_blank" rel="noopener">Subscribe at dylansautosales.com</a>
+            <a href="https://postbot-website.onrender.com" target="_blank" rel="noopener">Subscribe</a>
           </p>
         </div>
       </section>
@@ -57,7 +47,6 @@
       <!-- ── AUTH: NO SUBSCRIPTION SCREEN ── -->
       <section id="view-no-sub" class="view auth-view">
         <div class="auth-card">
-          <div class="auth-icon">🚫</div>
           <h2 class="auth-title">No active subscription</h2>
           <p class="auth-sub">MarketFill requires an active Standard plan. Subscribe to get started.</p>
           <a class="primary wide auth-btn auth-link-btn"
@@ -67,7 +56,7 @@
           </a>
           <p class="auth-footer" style="margin-top:12px">
             Already subscribed?
-            <button id="noSubLogoutBtn" class="link-btn" style="font-size:11px">Log out and try again</button>
+            <button id="noSubLogoutBtn" class="link-btn">Log out and try again</button>
           </p>
         </div>
       </section>
@@ -89,8 +78,9 @@
         <!-- START SCREEN -->
         <section id="view-start" class="view active">
           <div class="empty-state">
-            <div class="empty-icon">🚗</div>
-            <p>Open one car's page on a dealer website, then click <strong>Pull this car</strong>.</p>
+            <div class="empty-art" aria-hidden="true"></div>
+            <h2>Ready when you are</h2>
+            <p>Open one car's page on a dealer website, then tap Pull this car.</p>
           </div>
         </section>
 
@@ -114,10 +104,6 @@
 
           <div id="detailContent" hidden>
             <div class="detail-card">
-              <div class="section-header">
-                <span class="section-title">Listing Details</span>
-              </div>
-
               <label class="field full">
                 <span>Title</span>
                 <input id="field-title" />
@@ -155,18 +141,18 @@
                   <input id="field-vin" />
                 </label>
                 <label class="field">
-                  <span>Body Type</span>
+                  <span>Body type</span>
                   <input id="field-bodyType" />
                 </label>
               </div>
 
               <div class="field-row two">
                 <label class="field">
-                  <span>Exterior Color</span>
+                  <span>Exterior color</span>
                   <input id="field-extColor" />
                 </label>
                 <label class="field">
-                  <span>Interior Color</span>
+                  <span>Interior color</span>
                   <input id="field-intColor" />
                 </label>
               </div>
@@ -179,50 +165,38 @@
 
             <div class="detail-card">
               <div class="section-header">
-                <span class="section-title">Photos</span>
-                <span id="photosCount" class="photo-badge"></span>
+                <span class="section-title">Photos <span id="photosCount" class="photo-badge"></span></span>
+                <div id="photoActions" class="photo-actions">
+                  <button
+                    id="btnDownloadSelected"
+                    type="button"
+                    class="photo-action-btn"
+                    disabled
+                    aria-label="Download selected photos"
+                    title="Download selected photos"
+                  >Download</button>
+                  <!-- Scrub is hidden, not deleted: remove "hidden" here, on #scrubUi and in the photo hint to show it -->
+                  <button id="btnScrubSelected" type="button" class="photo-action-btn" disabled hidden>
+                    <span class="sparkle" aria-hidden="true">✨</span>
+                    <span>Scrub</span>
+                  </button>
+                  <button
+                    id="btnDeleteSelected"
+                    type="button"
+                    class="photo-action-btn"
+                    disabled
+                    aria-label="Delete selected photos"
+                    title="Delete selected photos"
+                  >Delete</button>
+                </div>
               </div>
-              <div id="photoActions" class="photo-actions">
-                <button
-                  id="btnDownloadSelected"
-                  type="button"
-                  class="photo-action-btn icon-only"
-                  disabled
-                  aria-label="Download selected photos"
-                  title="Download selected photos"
-                >
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 3v12" />
-                    <path d="M7 10l5 5 5-5" />
-                    <path d="M4 19h16" />
-                  </svg>
-                </button>
-                <button id="btnScrubSelected" type="button" class="photo-action-btn" disabled>
-                  <span class="sparkle" aria-hidden="true">✨</span>
-                  <span>Scrub</span>
-                </button>
-                <button
-                  id="btnDeleteSelected"
-                  type="button"
-                  class="photo-action-btn icon-only danger"
-                  disabled
-                  aria-label="Delete selected photos"
-                  title="Delete selected photos"
-                >
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M4 7h16" />
-                    <path d="M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3" />
-                    <path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" />
-                    <path d="M10 11v6" />
-                    <path d="M14 11v6" />
-                  </svg>
-                </button>
+              <div id="scrubUi" hidden>
+                <span id="scrubStatus" class="scrub-status" hidden></span>
+                <div id="scrubQuota" class="scrub-quota" hidden></div>
+                <div id="scrubNotice" class="scrub-notice" hidden></div>
               </div>
-              <span id="scrubStatus" class="scrub-status" hidden></span>
-              <div id="scrubQuota" class="scrub-quota" hidden></div>
-              <div id="scrubNotice" class="scrub-notice" hidden></div>
               <div id="photosGrid" class="photos-grid"></div>
-              <p class="photo-hint">Tap a photo to select it, then use the buttons above to download, scrub, or delete your selection.</p>
+              <p class="photo-hint">Tap a photo to select it, then use the buttons above to download<span hidden>, scrub,</span> or delete your selection.</p>
             </div>
 
             <div class="detail-actions">

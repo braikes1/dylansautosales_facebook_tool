@@ -2,18 +2,18 @@
   "manifest_version": 3,
   "name": "MarketFill",
   "description": "Pre-fill Facebook Marketplace vehicle listings from a dealer's car page. Review details and photos, then post in under a minute.",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "icons": {
-    "16": "icons/DAS_1.0_16x16.png",
-    "48": "icons/DAS_1.0_48x48.png",
-    "128": "icons/DAS_1.0_128x128.png"
+    "16": "icons/ipull_16.png",
+    "48": "icons/ipull_48.png",
+    "128": "icons/ipull_128.png"
   },
   "action": {
     "default_title": "MarketFill",
     "default_icon": {
-      "16": "icons/DAS_1.0_16x16.png",
-      "48": "icons/DAS_1.0_48x48.png",
-      "128": "icons/DAS_1.0_128x128.png"
+      "16": "icons/ipull_16.png",
+      "48": "icons/ipull_48.png",
+      "128": "icons/ipull_128.png"
     }
   },
   "side_panel": {
