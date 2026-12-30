@@ -20,6 +20,7 @@
   --text-muted:    #B1B9D8;
 
   --error:         #ff8f8f;
+  --danger:        #ff6b6b;
 
   --radius:        10px;
   --radius-lg:     12px;
@@ -158,17 +159,10 @@ main::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
   gap: 8px;
 }
 
-.empty-art {
-  width: 120px;
-  height: 80px;
-  border-radius: 16px;
-  border: 1px dashed var(--border);
-}
-
 .empty-icon { font-size: 32px; }
 
 .empty-state h2 {
-  margin: 8px 0 0;
+  margin: 0;
   font-size: 18px;
 }
 
@@ -431,20 +425,23 @@ main::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
 .photo-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 .photo-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
   background: transparent;
-  color: var(--text-muted);
-  font-weight: 400;
-  padding: 4px 0;
-  border-radius: 4px;
+  border-radius: 6px;
 }
-.photo-action-btn ~ .photo-action-btn:not([hidden])::before {
-  content: '·';
-  margin-right: 6px;
-}
-.photo-action-btn:hover:not(:disabled) { color: var(--text-primary); }
+.photo-action-btn.icon-only { color: var(--accent); }
+.photo-action-btn.danger { color: var(--danger); }
+.photo-action-btn:disabled { color: var(--text-muted); } /* greyed out: keep after the colors */
+.photo-action-btn:hover:not(:disabled) { background: var(--bg-input); }
 .photo-action-btn .sparkle { font-size: 13px; }
 
 .photo-hint {
